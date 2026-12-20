@@ -5,12 +5,12 @@
   "test_vis_dir": "../datasets/vi",
   "test_list": "",
 
-  "fusion_weight_path": "../weights/weights_marc_fusion_best.pth",
+  "fusion_weight_path": "../weights/anonymous_review_materials/weights_src_fusion_best.pth",
 
 
 
-  "test_fused_save_dir": "../validation/marc_fusion/fused",
-  "test_visual_save_dir": "../validation/marc_fusion/visual",
+  "test_fused_save_dir": "../validation/src_fusion/fused",
+  "test_visual_save_dir": "../validation/src_fusion/visual",
 
   "test_save_feature_maps": true,
   "test_save_feature_npy": false,
@@ -21,11 +21,11 @@
   "test_stride": 64,
   "test_tile_border": 32,
   "test_use_hanning": true,
-  "test_material_intervention": "none",
+  "test_response_intervention": "none",
 
-  "test_zr_save_dir": "../validation/marc_fusion/zr",
-  "test_ze_save_dir": "../validation/marc_fusion/ze",
-  "test_c_save_dir": "../validation/marc_fusion/c",
-  "test_qir_save_dir": "../validation/marc_fusion/qir",
-  "test_qvis_save_dir": "../validation/marc_fusion/qvis"
+  "test_zr_save_dir": "../validation/src_fusion/zr",
+  "test_ze_save_dir": "../validation/src_fusion/ze",
+  "test_c_save_dir": "../validation/src_fusion/c",
+  "test_qir_save_dir": "../validation/src_fusion/qir",
+  "test_qvis_save_dir": "../validation/src_fusion/qvis"
 }

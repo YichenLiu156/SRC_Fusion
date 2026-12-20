@@ -1,5 +1,5 @@
 {
-  "network_config_path": "../params_marc/default/fusion_network.json",
+  "network_config_path": "../params/default/fusion_network.json",
 
   "train_ir_dir": "../datasets/train_data/ir",
   "train_vis_dir": "../datasets/train_data/vi",
@@ -13,14 +13,14 @@
   "batch_size": 4,
   "num_workers": 4,
 
-  "pretrained_material_weight_path": "",
+  "pretrained_response_weight_path": "",
   "resume_fusion_weight_path": "",
 
-  "fusion_epochs": 150,
+  "fusion_epochs": 133,
   "lr": 0.00002,
   "weight_decay": 0.0,
 
-  "freeze_material_in_fusion": true,
+  "freeze_response_in_fusion": true,
 
   "fusion_intensity_weight": 0.6,
   "fusion_gradient_weight": 1.5,
@@ -37,9 +37,9 @@
 
   "return_reconstruction": false,
 
-  "fusion_save_dir": "../train/marc/fusion_stage/checkpoints",
-  "fusion_visual_dir": "../train/marc/fusion_stage/visuals",
-  "fusion_loss_log_dir": "../train/marc/fusion_stage/logs",
+  "fusion_save_dir": "../train/src/fusion_stage/checkpoints",
+  "fusion_visual_dir": "../train/src/fusion_stage/visuals",
+  "fusion_loss_log_dir": "../train/src/fusion_stage/logs",
 
   "log_interval": 20,
   "save_interval": 1000,

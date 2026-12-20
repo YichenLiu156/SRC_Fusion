@@ -14,8 +14,8 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
-from model.marc_fusion_net import MARCFusionNet
-from metric.marc_losses import build_material_stage_loss
+from model.src_fusion_net import SRCFusionNet
+from metric.src_losses import build_response_stage_loss
 from utils.loss_visual import AverageMeter, tensor_to_float, save_loss_history_csv, save_loss_history_json ,plot_loss_curves
 from utils.get_args import GetArgs
 import matplotlib
@@ -372,16 +372,16 @@ class PairedIRVISDataset(Dataset):
         }
 
 
-def random_material_preserving_augment(
+def random_content_preserving_augment(
     ir: torch.Tensor,
     vis: torch.Tensor,
     noise_std: float = 0.01,
     blur_prob: float = 0.3,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    构造非材质扰动增强视图。
+    构造观测条件扰动增强视图。
 
-    这些增强改变观测条件，但不改变对应区域的材质属性。
+    这些增强改变观测条件，但不改变对应区域的场景内容。
 
     Args:
         ir, vis:
@@ -493,18 +493,18 @@ def tensor_gray_to_rgb_uint8(x: torch.Tensor) -> np.ndarray:
     return rgb
 
 
-def z_m_to_heatmap(z_m: torch.Tensor, index: int = 0) -> np.ndarray:
+def z_rt_to_heatmap(z_rt: torch.Tensor, index: int = 0) -> np.ndarray:
     """
-    将 z_m 转成热力图。
+    将 z_rt 转成热力图。
 
-    z_m:
+    z_rt:
         [B, C, H, W]
 
     做法：
         对通道维度计算能量图：
-            sqrt(mean(z_m^2, dim=C))
+            sqrt(mean(z_rt^2, dim=C))
     """
-    z = z_m[index].detach().float().cpu()
+    z = z_rt[index].detach().float().cpu()
 
     z_energy = torch.sqrt(torch.mean(z ** 2, dim=0) + 1e-8)
     z_np = z_energy.numpy()
@@ -540,38 +540,38 @@ def feature_to_heatmap(feat: torch.Tensor, index: int = 0) -> np.ndarray:
     return heatmap_rgb
 
 
-def split_z_m(z_m: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+def split_z_rt(z_rt: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    将 z_m 按通道拆成 z_r 和 z_e。
+    将 z_rt 按通道拆成 z_r 和 z_e。
 
-    z_m:
+    z_rt:
         [B, C, H, W]
 
     Returns:
         z_r:
-            前一半通道，反射相关材质表达
+            前一半通道，反射相关响应表征
         z_e:
-            后一半通道，热发射相关材质表达
+            后一半通道，热发射相关响应表征
     """
-    if z_m.dim() != 4:
-        raise ValueError(f"z_m should be [B, C, H, W], got {z_m.shape}.")
+    if z_rt.dim() != 4:
+        raise ValueError(f"z_rt should be [B, C, H, W], got {z_rt.shape}.")
 
-    c = z_m.shape[1]
+    c = z_rt.shape[1]
 
     if c < 2:
-        raise ValueError("z_m channel number must be at least 2.")
+        raise ValueError("z_rt channel number must be at least 2.")
 
     if c % 2 != 0:
         # 如果通道数是奇数，前半部分给 z_r，后半部分给 z_e
         c_half = c // 2
-        z_r = z_m[:, :c_half, :, :]
-        z_e = z_m[:, c_half:, :, :]
+        z_r = z_rt[:, :c_half, :, :]
+        z_e = z_rt[:, c_half:, :, :]
     else:
-        z_r, z_e = torch.chunk(z_m, chunks=2, dim=1)
+        z_r, z_e = torch.chunk(z_rt, chunks=2, dim=1)
 
     return z_r, z_e
 
-def save_zm_visualization(
+def save_z_rt_visualization(
     ir: torch.Tensor,
     vis: torch.Tensor,
     outputs: Dict[str, torch.Tensor],
@@ -580,25 +580,25 @@ def save_zm_visualization(
     max_items: int = 2,
 ):
     """
-    保存 z_m 材质信息图可视化。
+    保存 z_rt 响应信息图可视化。
 
     每个样本保存一张横向拼接图：
         IR | VIS | Recon IR | Recon VIS | z_r heatmap | z_e heatmap
 
     其中：
-        z_r：z_m 前一半通道，偏可见光反射相关材质表达
-        z_e：z_m 后一半通道，偏红外热发射相关材质表达
+        z_r：z_rt 前一半通道，偏可见光反射相关响应表征
+        z_e：z_rt 后一半通道，偏红外热发射相关响应表征
     """
     os.makedirs(save_dir, exist_ok=True)
 
-    z_m = outputs["z_m"]
+    z_rt = outputs["z_rt"]
     recon_ir = outputs["recon_ir"]
     recon_vis = outputs["recon_vis"]
 
-    if z_m is None:
+    if z_rt is None:
         return
 
-    z_r, z_e = split_z_m(z_m)
+    z_r, z_e = split_z_rt(z_rt)
 
     b = min(ir.shape[0], max_items)
 
@@ -743,9 +743,26 @@ def count_trainable_parameters(model: torch.nn.Module) -> Tuple[int, int]:
     return total, trainable
 
 
-def train_material_stage(args):
+def configure_response_only_freeze(model: torch.nn.Module) -> None:
+    """Freeze every parameter except the response extractor branch."""
+    for name, parameter in model.named_parameters():
+        parameter.requires_grad = name.startswith("response_extractor.")
+
+
+def keep_frozen_batchnorm_in_eval(model: torch.nn.Module) -> None:
+    """Keep BatchNorm modules whose parameters are frozen in eval mode."""
+    for module in model.modules():
+        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+            local_parameters = list(module.parameters(recurse=False))
+            if not local_parameters or not any(
+                parameter.requires_grad for parameter in local_parameters
+            ):
+                module.eval()
+
+
+def train_response_stage(args):
     """
-    第一阶段：材质拟合 / 材质表征预训练。
+    第一阶段：响应拟合 / 响应表征预训练。
     """
     # -----------------------------
     # 1. Basic settings
@@ -806,20 +823,33 @@ def train_material_stage(args):
     # -----------------------------
     # 3. Model
     # -----------------------------
-    model = MARCFusionNet(args=args).to(device)
+    model = SRCFusionNet(args=args).to(device)
 
-    model.set_train_stage("pretrain_material")
+    freeze_non_response = bool(
+        get_arg(args, "freeze_non_response_in_response_stage", False)
+    )
+
+    model.set_train_stage("pretrain_response")
+    if freeze_non_response:
+        configure_response_only_freeze(model)
     model.train()
+    if freeze_non_response:
+        keep_frozen_batchnorm_in_eval(model)
 
     total_params, trainable_params = count_trainable_parameters(model)
 
     print(f"Total parameters    : {total_params:,}")
     print(f"Trainable parameters: {trainable_params:,}")
+    if freeze_non_response:
+        print(
+            "Freeze mode: only response_extractor.* is trainable; "
+            "all other branches are frozen."
+        )
 
     # -----------------------------
     # 4. Loss and optimizer
     # -----------------------------
-    criterion = build_material_stage_loss(args).to(device)
+    criterion = build_response_stage_loss(args).to(device)
 
     optimizer = torch.optim.Adam(
         filter(lambda p: p.requires_grad, model.parameters()),
@@ -833,7 +863,7 @@ def train_material_stage(args):
     # -----------------------------
     # 5. Resume
     # -----------------------------
-    resume_path = get_arg(args, "resume_material_weight_path", "")
+    resume_path = get_arg(args, "resume_response_weight_path", "")
     start_epoch = 0
     global_step = 0
 
@@ -852,24 +882,24 @@ def train_material_stage(args):
     # -----------------------------
     # 6. Training settings
     # -----------------------------
-    epochs = get_arg(args, "material_epochs", 20)
+    epochs = get_arg(args, "response_epochs", 20)
 
-    save_dir = get_arg(args, "material_save_dir", "./checkpoints/material_stage")
-    visual_dir = get_arg(args, "material_visual_dir", "./visuals/material_stage")
+    save_dir = get_arg(args, "response_save_dir", "./checkpoints/response_stage")
+    visual_dir = get_arg(args, "response_visual_dir", "./visuals/response_stage")
 
     log_interval = get_arg(args, "log_interval", 20)
     save_interval = get_arg(args, "save_interval", 1000)
     visualize_interval = get_arg(args, "visualize_interval", 500)
     visualize_max_items = get_arg(args, "visualize_max_items", 2)
 
-    material_loss_type = get_arg(args, "material_loss_type", "negative_patch_infonce")
-    material_weight = get_arg(args, "material_contrast_weight", 0.1)
-    material_interval = get_arg(args, "material_contrast_interval", 1)
+    con_loss_type = get_arg(args, "con_loss_type", "negative_patch_infonce")
+    con_weight = get_arg(args, "con_weight", 0.1)
+    con_interval = get_arg(args, "con_interval", 1)
 
     detach_negative_z = get_arg(args, "detach_negative_z", False)
 
     grad_clip = get_arg(args, "grad_clip", 0.0)
-    loss_log_dir = get_arg(args, "material_loss_log_dir", "./logs/material_stage")
+    loss_log_dir = get_arg(args, "response_loss_log_dir", "./logs/response_stage")
     loss_csv_path = os.path.join(loss_log_dir, "loss_history.csv")
     loss_json_path = os.path.join(loss_log_dir, "loss_history.json")
     loss_curve_path = os.path.join(loss_log_dir, "loss_curve.png")
@@ -879,9 +909,9 @@ def train_material_stage(args):
     os.makedirs(save_dir, exist_ok=True)
     os.makedirs(visual_dir, exist_ok=True)
 
-    print(f"Material loss type : {material_loss_type}")
-    print(f"Material weight    : {material_weight}")
-    print(f"Material interval  : {material_interval}")
+    print(f"CON loss type : {con_loss_type}")
+    print(f"CON weight    : {con_weight}")
+    print(f"CON interval  : {con_interval}")
     print(f"Detach negative z  : {detach_negative_z}")
     print(f"Use AMP            : {use_amp}")
     print(f"Grad clip          : {grad_clip}")
@@ -895,9 +925,14 @@ def train_material_stage(args):
         meter_total = AverageMeter()
         meter_recon = AverageMeter()
         meter_grad = AverageMeter()
-        meter_material = AverageMeter()
+        meter_con = AverageMeter()
         meter_decorr = AverageMeter()
         meter_wavelet = AverageMeter()
+        meter_ref_pool = AverageMeter()
+        meter_ref_residual = AverageMeter()
+        meter_ref = AverageMeter()
+        meter_thermal = AverageMeter()
+        meter_thermal_pcc = AverageMeter()
 
         pbar = tqdm(
             loader,
@@ -915,11 +950,11 @@ def train_material_stage(args):
 
             optimizer.zero_grad(set_to_none=True)
 
-            do_material_loss = (
-                material_weight > 0
-                and material_loss_type != "none"
-                and material_interval > 0
-                and global_step % material_interval == 0
+            do_con_loss = (
+                con_weight > 0
+                and con_loss_type != "none"
+                and con_interval > 0
+                and global_step % con_interval == 0
             )
 
             with torch.cuda.amp.autocast(enabled=use_amp):
@@ -927,7 +962,7 @@ def train_material_stage(args):
                 outputs = model(
                     ir,
                     vis,
-                    stage="pretrain_material",
+                    stage="pretrain_response",
                     return_aux=False,
                     return_wavelet_detail=True,
                 )
@@ -936,22 +971,22 @@ def train_material_stage(args):
                 outputs_aug2 = None
                 outputs_neg = None
 
-                if do_material_loss:
-                    # 同一图像对的两种非材质扰动增强
-                    ir_aug_1, vis_aug_1 = random_material_preserving_augment(ir, vis)
-                    ir_aug_2, vis_aug_2 = random_material_preserving_augment(ir, vis)
+                if do_con_loss:
+                    # 同一图像对的两种观测条件扰动增强
+                    ir_aug_1, vis_aug_1 = random_content_preserving_augment(ir, vis)
+                    ir_aug_2, vis_aug_2 = random_content_preserving_augment(ir, vis)
 
                     outputs_aug1 = model(
                         ir_aug_1,
                         vis_aug_1,
-                        stage="pretrain_material",
+                        stage="pretrain_response",
                         return_aux=False,
                     )
 
                     outputs_aug2 = model(
                         ir_aug_2,
                         vis_aug_2,
-                        stage="pretrain_material",
+                        stage="pretrain_response",
                         return_aux=False,
                     )
 
@@ -959,13 +994,13 @@ def train_material_stage(args):
                     outputs_neg = model(
                         neg_ir_patch,
                         neg_vis_patch,
-                        stage="pretrain_material",
+                        stage="pretrain_response",
                         return_aux=False,
                     )
 
                     if detach_negative_z:
                         outputs_neg = dict(outputs_neg)
-                        outputs_neg["z_m"] = outputs_neg["z_m"].detach()
+                        outputs_neg["z_rt"] = outputs_neg["z_rt"].detach()
 
                 loss, loss_dict = criterion(
                     outputs=outputs,
@@ -993,25 +1028,41 @@ def train_material_stage(args):
 
             loss_total_value = tensor_to_float(loss_dict["loss_total"])
             loss_recon_value = tensor_to_float(loss_dict["loss_recon"])
-            loss_grad_value = tensor_to_float(loss_dict["loss_grad"])
-            loss_material_value = tensor_to_float(loss_dict["loss_material"])
+            loss_grad_value = tensor_to_float(
+                loss_dict.get("loss_grad", loss_dict.get("loss_grad_recon", 0.0))
+            )
+            loss_con_value = tensor_to_float(
+                loss_dict.get("loss_consistency", loss_dict.get("loss_con", 0.0))
+            )
             loss_decorr_value = tensor_to_float(loss_dict.get("loss_zr_ze_decorr", 0.0))
             loss_wavelet_value = tensor_to_float(loss_dict.get("loss_wavelet", 0.0))
+            loss_reflection_value = tensor_to_float(loss_dict.get("loss_ref", 0.0))
+            loss_ref_pool_value = tensor_to_float(loss_dict.get("loss_reflection_pool", 0.0))
+            loss_ref_residual_value = tensor_to_float(loss_dict.get("loss_reflection_residual", 0.0))
+            loss_thermal_value = tensor_to_float(loss_dict.get("loss_thm", 0.0))
+            loss_thermal_pcc_value = tensor_to_float(loss_dict.get("loss_thermal_pcc", 0.0))
 
             meter_total.update(loss_total_value, n=current_batch_size)
             meter_recon.update(loss_recon_value, n=current_batch_size)
             meter_grad.update(loss_grad_value, n=current_batch_size)
-            meter_material.update(loss_material_value, n=current_batch_size)
+            meter_con.update(loss_con_value, n=current_batch_size)
             meter_decorr.update(loss_decorr_value, n=current_batch_size)
             meter_wavelet.update(loss_wavelet_value, n=current_batch_size)
+            meter_ref.update(loss_reflection_value, n=current_batch_size)
+            meter_ref_pool.update(loss_ref_pool_value, n=current_batch_size)
+            meter_ref_residual.update(loss_ref_residual_value, n=current_batch_size)
+            meter_thermal.update(loss_thermal_value, n=current_batch_size)
+            meter_thermal_pcc.update(loss_thermal_pcc_value, n=current_batch_size)
 
             pbar.set_postfix({
-                "loss": f"{float(loss_dict['loss_total']):.4f}",
-                "rec": f"{float(loss_dict['loss_recon']):.4f}",
-                "grad": f"{float(loss_dict['loss_grad']):.4f}",
-                "mat": f"{float(loss_dict['loss_material']):.4f}",
-                "decorr": f"{float(loss_dict.get('loss_zr_ze_decorr', 0.0)):.4f}",
+                "loss": f"{loss_total_value:.4f}",
+                "rec": f"{loss_recon_value:.4f}",
+                "grad": f"{loss_grad_value:.4f}",
+                "con": f"{loss_con_value:.4f}",
+                "decorr": f"{loss_decorr_value:.4f}",
                 "wav": f"{loss_wavelet_value:.4f}",
+                "ref": f"{loss_reflection_value:.4f}",
+                "therm": f"{loss_thermal_value:.4f}",
                 "step": global_step,
             })
 
@@ -1020,20 +1071,26 @@ def train_material_stage(args):
             # -----------------------------
             if log_interval > 0 and global_step % log_interval == 0:
                 log_msg = (
-                    f"[Material Stage] "
+                    f"[Response Stage] "
                     f"Epoch [{epoch + 1}/{epochs}] "
                     f"Iter [{batch_idx + 1}/{len(loader)}] "
                     f"Step {global_step} "
                     f"Loss: {loss_total_value:.6f} "
                     f"Recon: {loss_recon_value:.6f} "
                     f"Grad: {loss_grad_value:.6f} "
-                    f"Material: {loss_material_value:.6f} "
+                    f"CON: {loss_con_value:.6f} "
                     f"Decorr: {loss_decorr_value:.6f} "
+                    f"Reflection: {loss_reflection_value:.6f} "
+                    f"Thermal: {loss_thermal_value:.6f} "
+                    f"ThermalPCC: {loss_thermal_pcc_value:.6f} "
                     f"| EpochAvg Loss: {meter_total.avg:.6f} "
                     f"Recon: {meter_recon.avg:.6f} "
                     f"Grad: {meter_grad.avg:.6f} "
-                    f"Material: {meter_material.avg:.6f} "
-                    f"Decorr: {meter_decorr.avg:.6f}"
+                    f"CON: {meter_con.avg:.6f} "
+                    f"Decorr: {meter_decorr.avg:.6f} "
+                    f"Reflection: {meter_ref.avg:.6f} "
+                    f"Thermal: {meter_thermal.avg:.6f} "
+                    f"ThermalPCC: {meter_thermal_pcc.avg:.6f}"
                 )
 
                 # tqdm.write(log_msg)
@@ -1048,11 +1105,11 @@ def train_material_stage(args):
                     vis_outputs = model(
                         ir,
                         vis,
-                        stage="pretrain_material",
+                        stage="pretrain_response",
                         return_aux=False,
                     )
 
-                    save_zm_visualization(
+                    save_z_rt_visualization(
                         ir=ir,
                         vis=vis,
                         outputs=vis_outputs,
@@ -1062,6 +1119,8 @@ def train_material_stage(args):
                     )
 
                 model.train()
+                if freeze_non_response:
+                    keep_frozen_batchnorm_in_eval(model)
 
             # -----------------------------
             # Save by step
@@ -1069,7 +1128,7 @@ def train_material_stage(args):
             if save_interval > 0 and global_step % save_interval == 0:
                 save_path = os.path.join(
                     save_dir,
-                    f"material_step_{global_step:08d}.pth",
+                    f"response_step_{global_step:08d}.pth",
                 )
 
                 save_checkpoint(
@@ -1094,9 +1153,14 @@ def train_material_stage(args):
             "loss_total": meter_total.avg,
             "loss_recon": meter_recon.avg,
             "loss_grad": meter_grad.avg,
-            "loss_material": meter_material.avg,
+            "loss_consistency": meter_con.avg,
             "loss_zr_ze_decorr": meter_decorr.avg,
             "loss_wavelet": meter_wavelet.avg,
+            "loss_ref": meter_ref.avg,
+            "loss_reflection_pool": meter_ref_pool.avg,
+            "loss_reflection_residual": meter_ref_residual.avg,
+            "loss_thm": meter_thermal.avg,
+            "loss_thermal_pcc": meter_thermal_pcc.avg,
             "epoch_time_sec": epoch_time,
         }
 
@@ -1108,7 +1172,7 @@ def train_material_stage(args):
 
         save_path = os.path.join(
             save_dir,
-            f"material_epoch_{epoch + 1:03d}.pth",
+            f"response_epoch_{epoch + 1:03d}.pth",
         )
 
         save_checkpoint(
@@ -1126,13 +1190,16 @@ def train_material_stage(args):
             f"AvgLoss: {meter_total.avg:.6f}, "
             f"AvgRecon: {meter_recon.avg:.6f}, "
             f"AvgGrad: {meter_grad.avg:.6f}, "
-            f"AvgMaterial: {meter_material.avg:.6f}, "
-            f"AvgDecorr: {meter_decorr.avg:.6f}. "
+            f"AvgCON: {meter_con.avg:.6f}, "
+            f"AvgDecorr: {meter_decorr.avg:.6f}, "
+            f"AvgReflection: {meter_ref.avg:.6f}, "
+            f"AvgThermal: {meter_thermal.avg:.6f}, "
+            f"AvgThermalPCC: {meter_thermal_pcc.avg:.6f}. "
             f"Checkpoint saved: {save_path}. "
             f"Loss curve saved: {loss_curve_path}"
         )
 
-    final_path = os.path.join(save_dir, "material_final.pth")
+    final_path = os.path.join(save_dir, "response_final.pth")
 
     save_checkpoint(
         model=model,
@@ -1143,12 +1210,12 @@ def train_material_stage(args):
         save_path=final_path,
     )
 
-    print(f"Material stage training finished. Final checkpoint: {final_path}")
+    print(f"Response stage training finished. Final checkpoint: {final_path}")
 
 
 if __name__ == "__main__":
-    json_path = "../params/default/train_evidence.json"
+    json_path = "../params/default/train_response.json"
 
     args = GetArgs(json_path)
 
-    train_material_stage(args)
+    train_response_stage(args)

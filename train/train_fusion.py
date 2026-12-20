@@ -17,8 +17,8 @@ import matplotlib.pyplot as plt
 import torch
 from torch.utils.data import Dataset, DataLoader
 
-from model.marc_fusion_net import MARCFusionNet
-from metric.marc_losses import build_fusion_stage_loss
+from model.src_fusion_net import SRCFusionNet
+from metric.src_losses import build_fusion_stage_loss
 from utils.loss_visual import AverageMeter, tensor_to_float, save_loss_history_csv, save_loss_history_json , plot_loss_curves
 
 
@@ -134,7 +134,7 @@ def random_crop_pair(
 
     return ir_patch, vis_patch
 
-def plot_low_vis_bg_diagnostics(history, save_path):
+def plot_d_l_vis_bg_diagnostics(history, save_path):
     if len(history) == 0:
         return
 
@@ -143,8 +143,8 @@ def plot_low_vis_bg_diagnostics(history, save_path):
     epochs = [item["epoch"] for item in history]
 
     keys = [
-        "loss_low_vis_bg_mask_mean",
-        "loss_low_vis_bg_fused_ratio_ir",
+        "loss_d_l_vis_bg_mask_mean",
+        "loss_d_l_vis_bg_fused_ratio_ir",
     ]
 
     plt.figure(figsize=(10, 5))
@@ -362,24 +362,24 @@ def normalize_map(x: np.ndarray) -> np.ndarray:
     return x
 
 
-def split_z_m(z_m: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+def split_z_rt(z_rt: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    将 z_m 拆成 z_r 和 z_e。
+    将 z_rt 拆成 z_r 和 z_e。
 
     z_r：前一半通道
     z_e：后一半通道
     """
-    if z_m.dim() != 4:
-        raise ValueError(f"z_m should be [B, C, H, W], got {z_m.shape}.")
+    if z_rt.dim() != 4:
+        raise ValueError(f"z_rt should be [B, C, H, W], got {z_rt.shape}.")
 
-    c = z_m.shape[1]
+    c = z_rt.shape[1]
 
     if c % 2 != 0:
         c_half = c // 2
-        z_r = z_m[:, :c_half, :, :]
-        z_e = z_m[:, c_half:, :, :]
+        z_r = z_rt[:, :c_half, :, :]
+        z_e = z_rt[:, c_half:, :, :]
     else:
-        z_r, z_e = torch.chunk(z_m, chunks=2, dim=1)
+        z_r, z_e = torch.chunk(z_rt, chunks=2, dim=1)
 
     return z_r, z_e
 
@@ -414,20 +414,20 @@ def feature_to_heatmap(feat: torch.Tensor, index: int = 0) -> np.ndarray:
 
 def get_low_contrast_map(outputs: Dict[str, torch.Tensor]) -> Optional[torch.Tensor]:
     """
-    从 outputs 中取低频一致性因子 C。
+    从 outputs 中取低频响应对比度 C。
 
     期望位置：
-        outputs["mrf_aux"]["low"]["low_contrast"]
+        outputs["mrc_aux"]["low"]["low_contrast"]
 
     返回：
         C: [B, C, H, W]
     """
-    mrf_aux = outputs.get("mrf_aux", None)
+    mrc_aux = outputs.get("mrc_aux", None)
 
-    if not mrf_aux:
+    if not mrc_aux:
         return None
 
-    low_aux = mrf_aux.get("low", None)
+    low_aux = mrc_aux.get("low", None)
 
     if not low_aux:
         return None
@@ -439,7 +439,7 @@ def get_high_reliability_map(outputs: Dict[str, torch.Tensor]) -> Optional[torch
     """
     从 outputs 中取高频可靠性响应 r。
 
-    HighFrequencyMRF 中通常有：
+    HighFrequencyMRC 中通常有：
         high_reliability_ir
         high_reliability_vis
 
@@ -449,12 +449,12 @@ def get_high_reliability_map(outputs: Dict[str, torch.Tensor]) -> Optional[torch
     返回：
         r: [B, C, H, W]
     """
-    mrf_aux = outputs.get("mrf_aux", None)
+    mrc_aux = outputs.get("mrc_aux", None)
 
-    if not mrf_aux:
+    if not mrc_aux:
         return None
 
-    high_aux = mrf_aux.get("high", None)
+    high_aux = mrc_aux.get("high", None)
 
     if not high_aux:
         return None
@@ -479,11 +479,11 @@ def get_high_reliability_maps(
     outputs: Dict[str, torch.Tensor]
 ) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
     """
-    从 outputs 中分别取高频可靠性图 Qir 和 Qvis。
+    从 outputs 中分别取高频可靠性图 Q_IR 和 Q_VIS。
 
     期望位置：
-        outputs["mrf_aux"]["high"]["high_reliability_ir"]
-        outputs["mrf_aux"]["high"]["high_reliability_vis"]
+        outputs["mrc_aux"]["high"]["high_reliability_ir"]
+        outputs["mrc_aux"]["high"]["high_reliability_vis"]
 
     Returns:
         q_ir:
@@ -492,12 +492,12 @@ def get_high_reliability_maps(
         q_vis:
             可见光高频可靠性图
     """
-    mrf_aux = outputs.get("mrf_aux", None)
+    mrc_aux = outputs.get("mrc_aux", None)
 
-    if not mrf_aux:
+    if not mrc_aux:
         return None, None
 
-    high_aux = mrf_aux.get("high", None)
+    high_aux = mrc_aux.get("high", None)
 
     if not high_aux:
         return None, None
@@ -519,22 +519,22 @@ def save_fusion_visualization(
     保存融合阶段可视化图。
 
     显示：
-        IR | VIS | Fused | z_r | z_e | C | Qir | Qvis | Recon IR | Recon VIS
+        IR | VIS | Fused | z_r | z_e | C | Q_IR | Q_VIS | Recon IR | Recon VIS
 
     其中：
         z_r:
-            反射偏向材质响应
+            反射偏向响应
 
         z_e:
-            热发射偏向材质响应
+            热发射偏向响应
 
         C:
-            低频一致性因子 low_contrast
+            低频响应对比度 low_contrast
 
-        Qir:
+        Q_IR:
             红外高频可靠性图 high_reliability_ir
 
-        Qvis:
+        Q_VIS:
             可见光高频可靠性图 high_reliability_vis
     """
     os.makedirs(save_dir, exist_ok=True)
@@ -544,17 +544,17 @@ def save_fusion_visualization(
     has_recon = ("recon_ir" in outputs) and ("recon_vis" in outputs)
 
     # -----------------------------
-    # 1. 材质响应 z_r / z_e
+    # 1. 响应 z_r / z_e
     # -----------------------------
-    z_m = outputs.get("z_m", None)
+    z_rt = outputs.get("z_rt", None)
 
-    if z_m is not None:
-        z_r, z_e = split_z_m(z_m)
+    if z_rt is not None:
+        z_r, z_e = split_z_rt(z_rt)
     else:
         z_r, z_e = None, None
 
     # -----------------------------
-    # 2. MRF 中的 C、Qir、Qvis
+    # 2. MRC 中的 C、Q_IR、Q_VIS
     # -----------------------------
     c_map = get_low_contrast_map(outputs)
     q_ir_map, q_vis_map = get_high_reliability_maps(outputs)
@@ -610,24 +610,24 @@ def save_fusion_visualization(
             labels.append("C")
 
         # -----------------------------
-        # Qir: IR high-frequency reliability
+        # Q_IR: IR high-frequency reliability
         # -----------------------------
         if q_ir_map is not None:
             qir_img = feature_to_heatmap(q_ir_map, index=i)
             qir_img = cv2.resize(qir_img, (w, h), interpolation=cv2.INTER_LINEAR)
 
             img_list.extend([gap, qir_img])
-            labels.append("Qir")
+            labels.append("Q_IR")
 
         # -----------------------------
-        # Qvis: VIS high-frequency reliability
+        # Q_VIS: VIS high-frequency reliability
         # -----------------------------
         if q_vis_map is not None:
             qvis_img = feature_to_heatmap(q_vis_map, index=i)
             qvis_img = cv2.resize(qvis_img, (w, h), interpolation=cv2.INTER_LINEAR)
 
             img_list.extend([gap, qvis_img])
-            labels.append("Qvis")
+            labels.append("Q_VIS")
 
         # -----------------------------
         # Recon IR / Recon VIS
@@ -678,7 +678,7 @@ def save_fusion_visualization(
 
         save_path = os.path.join(
             save_dir,
-            f"step_{step:08d}_sample_{i}_fusion_material_qir_qvis.png"
+            f"step_{step:08d}_sample_{i}_fusion_response_qir_qvis.png"
         )
 
         cv2.imwrite(save_path, grid_bgr)
@@ -723,7 +723,7 @@ def load_training_checkpoint(
 
     说明：
     - 默认只加载 model 权重；
-    - 不加载旧 optimizer，避免 freeze_material_in_fusion 改变后参数组不匹配；
+    - 不加载旧 optimizer，避免 freeze_response_in_fusion 改变后参数组不匹配；
     - 如果确实需要完整恢复训练状态，可设置 load_optimizer=True。
     """
     ckpt = torch.load(ckpt_path, map_location=device)
@@ -786,7 +786,7 @@ def load_pretrained_model_weight(
     strict: bool = False,
 ):
     """
-    用于加载材质阶段预训练权重。
+    用于加载响应阶段预训练权重。
 
     兼容两种 checkpoint 格式：
         1. {"model": state_dict, ...}
@@ -857,9 +857,9 @@ def plot_loss_curves(history: List[Dict[str, float]], save_path: str):
         "loss_reconstruction",
         "loss_tv",
         "loss_saturation"
-        "loss_low_vis_bg",
-        "loss_low_vis_bg_fused_w",
-        "loss_low_vis_bg_raw_w",
+        "loss_d_l_vis_bg",
+        "loss_d_l_vis_bg_fused_w",
+        "loss_d_l_vis_bg_raw_w",
     ]
 
     for key in loss_keys:
@@ -936,26 +936,26 @@ def train_fusion_stage(args):
     # -----------------------------
     # 3. Model
     # -----------------------------
-    model = MARCFusionNet(args=args).to(device)
+    model = SRCFusionNet(args=args).to(device)
 
-    # 加载材质阶段预训练权重
-    pretrained_material_path = get_arg(args, "pretrained_material_weight_path", "")
+    # 加载响应阶段预训练权重
+    pretrained_response_path = get_arg(args, "pretrained_response_weight_path", "")
 
-    if pretrained_material_path and os.path.exists(pretrained_material_path):
+    if pretrained_response_path and os.path.exists(pretrained_response_path):
         load_pretrained_model_weight(
             model=model,
-            ckpt_path=pretrained_material_path,
+            ckpt_path=pretrained_response_path,
             device=device,
             strict=False,
         )
     else:
-        print("[Warning] No pretrained material checkpoint loaded.")
+        print("[Warning] No pretrained response checkpoint loaded.")
 
-    freeze_material = get_arg(args, "freeze_material_in_fusion", False)
+    freeze_response = get_arg(args, "freeze_response_in_fusion", False)
 
     model.set_train_stage(
         stage="fusion",
-        freeze_material=freeze_material,
+        freeze_response=freeze_response,
     )
 
     model.train()
@@ -964,7 +964,7 @@ def train_fusion_stage(args):
 
     print(f"Total parameters    : {total_params:,}")
     print(f"Trainable parameters: {trainable_params:,}")
-    print(f"Freeze material     : {freeze_material}")
+    print(f"Freeze response     : {freeze_response}")
 
     # -----------------------------
     # 4. Loss and optimizer
@@ -1022,7 +1022,7 @@ def train_fusion_stage(args):
     loss_csv_path = os.path.join(loss_log_dir, "loss_history.csv")
     loss_json_path = os.path.join(loss_log_dir, "loss_history.json")
     loss_curve_path = os.path.join(loss_log_dir, "loss_curve.png")
-    low_vis_diag_path = os.path.join(loss_log_dir, "low_vis_bg_diagnostics.png")
+    d_l_vis_diag_path = os.path.join(loss_log_dir, "d_l_vis_bg_diagnostics.png")
 
     log_interval = get_arg(args, "log_interval", 20)
     save_interval = get_arg(args, "save_interval", 1000)
@@ -1039,7 +1039,7 @@ def train_fusion_stage(args):
         or get_arg(args, "return_reconstruction", True)
     )
 
-    # 如果你的 FusionStageLoss 里需要 mrf_aux，可以把 fusion_return_aux 设为 true。
+    # 如果你的 FusionStageLoss 里需要 mrc_aux，可以把 fusion_return_aux 设为 true。
     return_aux = get_arg(args, "fusion_return_aux", False)
 
     print(f"Fusion epochs       : {epochs}")
@@ -1064,16 +1064,16 @@ def train_fusion_stage(args):
         meter_reconstruction = AverageMeter()
         meter_tv = AverageMeter()
         meter_saturation = AverageMeter()
-        meter_low_vis_bg = AverageMeter()
-        meter_low_vis_bg_fused = AverageMeter()
-        meter_low_vis_bg_raw = AverageMeter()
-        meter_low_vis_bg_mask = AverageMeter()
-        meter_low_vis_bg_ratio_ir = AverageMeter()
-        meter_low_vis_bg = AverageMeter()
-        meter_low_vis_bg_fused = AverageMeter()
-        meter_low_vis_bg_raw = AverageMeter()
-        meter_low_vis_bg_mask = AverageMeter()
-        meter_low_vis_bg_ratio_ir = AverageMeter()
+        meter_d_l_vis_bg = AverageMeter()
+        meter_d_l_vis_bg_fused = AverageMeter()
+        meter_d_l_vis_bg_raw = AverageMeter()
+        meter_d_l_vis_bg_mask = AverageMeter()
+        meter_d_l_vis_bg_ratio_ir = AverageMeter()
+        meter_d_l_vis_bg = AverageMeter()
+        meter_d_l_vis_bg_fused = AverageMeter()
+        meter_d_l_vis_bg_raw = AverageMeter()
+        meter_d_l_vis_bg_mask = AverageMeter()
+        meter_d_l_vis_bg_ratio_ir = AverageMeter()
 
         pbar = tqdm(
             loader,
@@ -1126,16 +1126,16 @@ def train_fusion_stage(args):
             loss_reconstruction_value = tensor_to_float(loss_dict.get("loss_reconstruction", 0.0))
             loss_tv_value = tensor_to_float(loss_dict.get("loss_tv", 0.0))
             loss_saturation_value = tensor_to_float(loss_dict.get("loss_saturation", 0.0))
-            loss_low_vis_bg_value = tensor_to_float(loss_dict.get("loss_low_vis_bg", 0.0))
-            loss_low_vis_bg_fused_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_fused_w", 0.0))
-            loss_low_vis_bg_raw_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_raw_w", 0.0))
-            loss_low_vis_bg_mask_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_mask_mean", 0.0))
-            loss_low_vis_bg_ratio_ir_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_fused_ratio_ir", 0.0))
-            loss_low_vis_bg_value = tensor_to_float(loss_dict.get("loss_low_vis_bg", 0.0))
-            loss_low_vis_bg_fused_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_fused_w", 0.0))
-            loss_low_vis_bg_raw_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_raw_w", 0.0))
-            loss_low_vis_bg_mask_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_mask_mean", 0.0))
-            loss_low_vis_bg_ratio_ir_value = tensor_to_float(loss_dict.get("loss_low_vis_bg_fused_ratio_ir", 0.0))
+            loss_d_l_vis_bg_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg", 0.0))
+            loss_d_l_vis_bg_fused_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_fused_w", 0.0))
+            loss_d_l_vis_bg_raw_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_raw_w", 0.0))
+            loss_d_l_vis_bg_mask_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_mask_mean", 0.0))
+            loss_d_l_vis_bg_ratio_ir_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_fused_ratio_ir", 0.0))
+            loss_d_l_vis_bg_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg", 0.0))
+            loss_d_l_vis_bg_fused_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_fused_w", 0.0))
+            loss_d_l_vis_bg_raw_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_raw_w", 0.0))
+            loss_d_l_vis_bg_mask_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_mask_mean", 0.0))
+            loss_d_l_vis_bg_ratio_ir_value = tensor_to_float(loss_dict.get("loss_d_l_vis_bg_fused_ratio_ir", 0.0))
 
             meter_total.update(loss_total_value, n=current_batch_size)
             meter_intensity.update(loss_intensity_value, n=current_batch_size)
@@ -1144,16 +1144,16 @@ def train_fusion_stage(args):
             meter_reconstruction.update(loss_reconstruction_value, n=current_batch_size)
             meter_tv.update(loss_tv_value, n=current_batch_size)
             meter_saturation.update(loss_saturation_value, n=current_batch_size)
-            meter_low_vis_bg.update(loss_low_vis_bg_value, n=current_batch_size)
-            meter_low_vis_bg_fused.update(loss_low_vis_bg_fused_value, n=current_batch_size)
-            meter_low_vis_bg_raw.update(loss_low_vis_bg_raw_value, n=current_batch_size)
-            meter_low_vis_bg_mask.update(loss_low_vis_bg_mask_value, n=current_batch_size)
-            meter_low_vis_bg_ratio_ir.update(loss_low_vis_bg_ratio_ir_value, n=current_batch_size)
-            meter_low_vis_bg.update(loss_low_vis_bg_value, n=current_batch_size)
-            meter_low_vis_bg_fused.update(loss_low_vis_bg_fused_value, n=current_batch_size)
-            meter_low_vis_bg_raw.update(loss_low_vis_bg_raw_value, n=current_batch_size)
-            meter_low_vis_bg_mask.update(loss_low_vis_bg_mask_value, n=current_batch_size)
-            meter_low_vis_bg_ratio_ir.update(loss_low_vis_bg_ratio_ir_value, n=current_batch_size)
+            meter_d_l_vis_bg.update(loss_d_l_vis_bg_value, n=current_batch_size)
+            meter_d_l_vis_bg_fused.update(loss_d_l_vis_bg_fused_value, n=current_batch_size)
+            meter_d_l_vis_bg_raw.update(loss_d_l_vis_bg_raw_value, n=current_batch_size)
+            meter_d_l_vis_bg_mask.update(loss_d_l_vis_bg_mask_value, n=current_batch_size)
+            meter_d_l_vis_bg_ratio_ir.update(loss_d_l_vis_bg_ratio_ir_value, n=current_batch_size)
+            meter_d_l_vis_bg.update(loss_d_l_vis_bg_value, n=current_batch_size)
+            meter_d_l_vis_bg_fused.update(loss_d_l_vis_bg_fused_value, n=current_batch_size)
+            meter_d_l_vis_bg_raw.update(loss_d_l_vis_bg_raw_value, n=current_batch_size)
+            meter_d_l_vis_bg_mask.update(loss_d_l_vis_bg_mask_value, n=current_batch_size)
+            meter_d_l_vis_bg_ratio_ir.update(loss_d_l_vis_bg_ratio_ir_value, n=current_batch_size)
 
             pbar.set_postfix({
                 "loss": f"{loss_total_value:.4f}",
@@ -1165,9 +1165,9 @@ def train_fusion_stage(args):
                 "tv": f"{loss_tv_value:.4f}",
                 "step": global_step,
                 "sat": f"{loss_saturation_value:.4f}",
-                "lowvis": f"{loss_low_vis_bg_value:.4f}",
-                "mask": f"{loss_low_vis_bg_mask_value:.3f}",
-                "irR": f"{loss_low_vis_bg_ratio_ir_value:.3f}",
+                "lowvis": f"{loss_d_l_vis_bg_value:.4f}",
+                "mask": f"{loss_d_l_vis_bg_mask_value:.3f}",
+                "irR": f"{loss_d_l_vis_bg_ratio_ir_value:.3f}",
             })
 
             # -----------------------------
@@ -1257,11 +1257,11 @@ def train_fusion_stage(args):
             "loss_tv": meter_tv.avg,
             "epoch_time_sec": epoch_time,
             "loss_saturation": meter_saturation.avg,
-            "loss_low_vis_bg": meter_low_vis_bg.avg,
-            "loss_low_vis_bg_fused_w": meter_low_vis_bg_fused.avg,
-            "loss_low_vis_bg_raw_w": meter_low_vis_bg_raw.avg,
-            "loss_low_vis_bg_mask_mean": meter_low_vis_bg_mask.avg,
-            "loss_low_vis_bg_fused_ratio_ir": meter_low_vis_bg_ratio_ir.avg,
+            "loss_d_l_vis_bg": meter_d_l_vis_bg.avg,
+            "loss_d_l_vis_bg_fused_w": meter_d_l_vis_bg_fused.avg,
+            "loss_d_l_vis_bg_raw_w": meter_d_l_vis_bg_raw.avg,
+            "loss_d_l_vis_bg_mask_mean": meter_d_l_vis_bg_mask.avg,
+            "loss_d_l_vis_bg_fused_ratio_ir": meter_d_l_vis_bg_ratio_ir.avg,
 
         }
 
@@ -1271,7 +1271,7 @@ def train_fusion_stage(args):
         save_loss_history_json(loss_history, loss_json_path)
         plot_loss_curves(loss_history, loss_curve_path)
 
-        plot_low_vis_bg_diagnostics(loss_history, low_vis_diag_path)
+        plot_d_l_vis_bg_diagnostics(loss_history, d_l_vis_diag_path)
 
         save_path = os.path.join(
             save_dir,

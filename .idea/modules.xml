@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/MARC_Fusion.iml" filepath="$PROJECT_DIR$/.idea/MARC_Fusion.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/SRC_Fusion.iml" filepath="$PROJECT_DIR$/.idea/SRC_Fusion.iml" />
     </modules>
   </component>
 </project>

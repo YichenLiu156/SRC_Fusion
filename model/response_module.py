@@ -1,15 +1,15 @@
 """
-Material information extraction module for MARCFusion.
+Sensing-response extraction module for SRCFusion.
 
 This file implements a Downsampled Axial SSM + Depthwise Conv Local Branch
-material prior extractor. It does not depend on third-party SSM/Mamba packages.
+sensing-response extractor. It does not depend on third-party SSM/Mamba packages.
 
 Expected input:
-    e_ir:  [B, C, H, W]  shallow infrared feature E_IR^1
-    e_vis: [B, C, H, W]  shallow visible feature E_VIS^1
+    e_ir:  [B, C, H, W]  shallow infrared feature E_IR^S
+    e_vis: [B, C, H, W]  shallow visible feature E_VIS^S
 
 Output:
-    z_m: [B, out_channels, H, W] unified material prior
+    z_rt: [B, out_channels, H, W] unified response representation
     aux: optional dictionary for visualization / ablation analysis
 """
 
@@ -24,7 +24,7 @@ import torch.nn.functional as F
 
 
 class ConvBNPReLU(nn.Module):
-    """Small Conv-BN-PReLU block used only inside the material module."""
+    """Small Conv-BN-PReLU block used only inside the response module."""
 
     def __init__(
         self,
@@ -166,7 +166,7 @@ class DownsampledAxialSSM(nn.Module):
     Downsampled axial SSM block.
 
     It first reduces the spatial size, then performs horizontal and vertical
-    state scans, and finally upsamples the long-range material feature back to
+    state scans, and finally upsamples the long-range response feature back to
     the original feature size.
     """
 
@@ -232,7 +232,7 @@ class DownsampledAxialSSM(nn.Module):
 
 
 class DepthwiseLocalBranch(nn.Module):
-    """Local material compensation branch based on depthwise convolution."""
+    """Local response compensation branch based on depthwise convolution."""
 
     def __init__(self, channels: int) -> None:
         super().__init__()
@@ -249,13 +249,13 @@ class DepthwiseLocalBranch(nn.Module):
         return self.block(x)
 
 
-class MaterialPriorExtractor(nn.Module):
+class SensingResponseExtractor(nn.Module):
     """
-    Material prior extractor M.
+    Sensing-response extractor M.
 
     This module is designed to be placed after shallow feature extraction and
-    before DWT. It jointly models E_IR^1 and E_VIS^1 and outputs a unified
-    material prior z_m for the later MRF modules.
+    before DWT. It jointly models E_IR^S and E_VIS^S and outputs a unified
+    response representation z_rt for the later MRC modules.
 
     Modes:
         - "downsampled_ssm": global Downsampled Axial SSM + local DWConv branch.
@@ -283,7 +283,7 @@ class MaterialPriorExtractor(nn.Module):
         self.mode = mode
         self.return_aux = return_aux
 
-        # Joint shallow material feature from infrared and visible features.
+        # Joint shallow response feature from infrared and visible features.
         self.joint_proj = nn.Sequential(
             nn.Conv2d(in_channels * 2, hidden_channels, kernel_size=1, bias=False),
             nn.BatchNorm2d(hidden_channels),
@@ -298,19 +298,19 @@ class MaterialPriorExtractor(nn.Module):
         )
         self.local_branch = DepthwiseLocalBranch(hidden_channels)
 
-        # Gate for fusing global material continuity and local material details.
+        # Gate for fusing global response continuity and local response details.
         self.gate = nn.Sequential(
             nn.Conv2d(hidden_channels * 2, hidden_channels, kernel_size=1, bias=True),
             nn.Sigmoid(),
         )
 
-        # self.material_head = nn.Sequential(
+        # self.response_head = nn.Sequential(
         #     ConvBNPReLU(hidden_channels, hidden_channels, kernel_size=3, padding=1),
         #     nn.Conv2d(hidden_channels, out_channels, kernel_size=1, bias=True),
         # )
         if out_channels % 2 != 0:
             raise ValueError(
-                "out_channels must be even because z_m is split into z_r and z_e."
+                "out_channels must be even because z_rt is split into z_r and z_e."
             )
 
         self.zr_channels = out_channels // 2
@@ -330,14 +330,14 @@ class MaterialPriorExtractor(nn.Module):
             nn.PReLU(hidden_channels),
         )
 
-        # z_r：反射相关材质子空间，偏向 VIS
-        self.reflective_head = nn.Sequential(
+        # z_r：反射相关响应子空间，偏向 VIS
+        self.reflection_head = nn.Sequential(
             ConvBNPReLU(hidden_channels * 2, hidden_channels, kernel_size=3, padding=1),
             nn.Conv2d(hidden_channels, self.zr_channels, kernel_size=1, bias=True),
         )
 
-        # z_e：热发射相关材质子空间，偏向 IR
-        self.emissive_head = nn.Sequential(
+        # z_e：热发射相关响应子空间，偏向 IR
+        self.thermal_head = nn.Sequential(
             ConvBNPReLU(hidden_channels * 2, hidden_channels, kernel_size=3, padding=1),
             nn.Conv2d(hidden_channels, self.ze_channels, kernel_size=1, bias=True),
         )
@@ -350,12 +350,12 @@ class MaterialPriorExtractor(nn.Module):
     ) -> Tuple[torch.Tensor, Dict[str, Optional[torch.Tensor]]]:
         """
         Args:
-            e_ir:  [B, C, H, W], shallow infrared feature E_IR^1.
-            e_vis: [B, C, H, W], shallow visible feature E_VIS^1.
+            e_ir:  [B, C, H, W], shallow infrared feature E_IR^S.
+            e_vis: [B, C, H, W], shallow visible feature E_VIS^S.
             return_aux: whether to return intermediate features for debugging.
 
         Returns:
-            z_m: [B, out_channels, H, W], unified material prior.
+            z_rt: [B, out_channels, H, W], unified response representation.
             aux: intermediate tensors. Empty if return_aux=False.
         """
         if e_ir.shape != e_vis.shape:
@@ -390,40 +390,40 @@ class MaterialPriorExtractor(nn.Module):
             gate = self.gate(torch.cat([global_feat, local_feat], dim=1))
             fused = gate * global_feat + (1.0 - gate) * local_feat
 
-        # z_m = self.material_head(fused)
+        # z_rt = self.response_head(fused)
         vis_bias = self.vis_bias_proj(e_vis)
         ir_bias = self.ir_bias_proj(e_ir)
 
-        z_r = self.reflective_head(
+        z_r = self.reflection_head(
             torch.cat([fused, vis_bias], dim=1)
         )
 
-        z_e = self.emissive_head(
+        z_e = self.thermal_head(
             torch.cat([fused, ir_bias], dim=1)
         )
 
-        z_m = torch.cat([z_r, z_e], dim=1)
+        z_rt = torch.cat([z_r, z_e], dim=1)
 
         aux: Dict[str, Optional[torch.Tensor]] = {}
         if return_aux:
             aux = {
-                "joint_material_feat": joint,
-                "global_material_feat": global_feat,
-                "local_material_feat": local_feat,
-                "material_gate": gate,
-                "fused_material_feat": fused,
+                "joint_response_feat": joint,
+                "global_response_feat": global_feat,
+                "local_response_feat": local_feat,
+                "response_gate": gate,
+                "fused_response_feat": fused,
             }
-            if z_m.shape[1] % 2 == 0:
-                # z_reflective, z_emissive = torch.chunk(z_m, chunks=2, dim=1)
-                # aux["z_reflective"] = z_reflective
-                # aux["z_emissive"] = z_emissive
-                aux["z_reflective"] = z_r
-                aux["z_emissive"] = z_e
+            if z_rt.shape[1] % 2 == 0:
+                # z_r, z_e = torch.chunk(z_rt, chunks=2, dim=1)
+                # aux["z_r"] = z_r
+                # aux["z_e"] = z_e
+                aux["z_r"] = z_r
+                aux["z_e"] = z_e
             else:
-                aux["z_reflective"] = None
-                aux["z_emissive"] = None
+                aux["z_r"] = None
+                aux["z_e"] = None
 
-        return z_m, aux
+        return z_rt, aux
 
 
 # if __name__ == "__main__":
@@ -432,7 +432,7 @@ class MaterialPriorExtractor(nn.Module):
 #     e_ir = torch.randn(B, C, H, W)
 #     e_vis = torch.randn(B, C, H, W)
 #
-#     module = MaterialPriorExtractor(
+#     module = SensingResponseExtractor(
 #         in_channels=C,
 #         hidden_channels=64,
 #         out_channels=64,
@@ -441,8 +441,8 @@ class MaterialPriorExtractor(nn.Module):
 #         bidirectional=True,
 #         return_aux=True,
 #     )
-#     z_m, aux = module(e_ir, e_vis)
-#     print("z_m:", z_m.shape)
+#     z_rt, aux = module(e_ir, e_vis)
+#     print("z_rt:", z_rt.shape)
 #     for k, v in aux.items():
 #         print(k, None if v is None else tuple(v.shape))
 if __name__ == "__main__":
@@ -491,7 +491,7 @@ if __name__ == "__main__":
     # -----------------------------
     # 3. Build module
     # -----------------------------
-    module = MaterialPriorExtractor(
+    module = SensingResponseExtractor(
         in_channels=C,
         hidden_channels=64,
         out_channels=64,
@@ -514,13 +514,13 @@ if __name__ == "__main__":
 
     with torch.no_grad():
         start_time = time.time()
-        z_m, aux = module(e_ir, e_vis)
+        z_rt, aux = module(e_ir, e_vis)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         end_time = time.time()
 
     print("\n========== Inference Test ==========")
-    print("z_m shape:", tuple(z_m.shape))
+    print("z_rt shape:", tuple(z_rt.shape))
     for k, v in aux.items():
         print(k, None if v is None else tuple(v.shape))
     print(f"Inference time: {(end_time - start_time) * 1000:.2f} ms")
@@ -528,7 +528,7 @@ if __name__ == "__main__":
     print_cuda_memory("Inference memory usage", device)
 
     # 清理推理阶段变量
-    del z_m, aux
+    del z_rt, aux
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -547,10 +547,10 @@ if __name__ == "__main__":
 
     start_time = time.time()
 
-    z_m, aux = module(e_ir_train, e_vis_train)
+    z_rt, aux = module(e_ir_train, e_vis_train)
 
     # 构造一个简单 loss，用于测试 backward 显存
-    loss = z_m.mean()
+    loss = z_rt.mean()
 
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -565,7 +565,7 @@ if __name__ == "__main__":
     end_time = time.time()
 
     print("\n========== Training Test ==========")
-    print("z_m shape:", tuple(z_m.shape))
+    print("z_rt shape:", tuple(z_rt.shape))
     print("loss:", float(loss.detach().cpu()))
     print(f"Forward + backward time: {(end_time - start_time) * 1000:.2f} ms")
 
@@ -576,7 +576,7 @@ if __name__ == "__main__":
     # -----------------------------
     module.zero_grad(set_to_none=True)
 
-    del z_m, aux, loss
+    del z_rt, aux, loss
     del e_ir, e_vis, e_ir_train, e_vis_train, module
 
     gc.collect()

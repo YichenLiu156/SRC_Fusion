@@ -8,24 +8,24 @@
 
   "use_independent_stem": true,
 
-  "use_material": true,
-  "material_mode": "downsampled_ssm",
-  "material_hidden_channels": 64,
-  "material_out_channels": 64,
-  "material_downsample_ratio": 2,
-  "material_bidirectional": true,
+  "use_response": true,
+  "response_mode": "downsampled_ssm",
+  "response_hidden_channels": 64,
+  "response_out_channels": 64,
+  "response_downsample_ratio": 2,
+  "response_bidirectional": true,
 
-  "mrf_hidden_channels": 64,
-  "use_low_mrf": true,
-  "use_high_mrf": true,
-  "use_low_consistency": true,
+  "mrc_hidden_channels": 64,
+  "use_low_mrc": true,
+  "use_high_mrc": true,
+  "use_low_contrast": true,
   "use_high_reliability": true,
 
   "return_aux": true,
   "return_reconstruction": true,
-  "default_stage": "contrast",
+  "default_stage": "pretrain_response",
 
-  "freeze_material_in_contrast": false,
+  "freeze_response_in_fusion": false,
 
   "test_batch_size": 2,
   "test_height": 128,

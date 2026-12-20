@@ -1,0 +1,54 @@
+{
+  "network_config_path": "../params/default/fusion_network.json",
+
+  "train_ir_dir": "../datasets/train_data/ir",
+  "train_vis_dir": "../datasets/train_data/vi",
+  "train_list": "",
+
+  "use_random_crop": true,
+  "train_patch_size": 128,
+  "neg_patch_size": 128,
+  "train_height": null,
+  "train_width": null,
+
+  "batch_size": 8,
+  "num_workers": 4,
+
+  "response_epochs": 30,
+  "lr": 0.00005,
+  "weight_decay": 0.0,
+
+
+  "recon_weight": 1.0,
+  "grad_weight": 0.5,
+  "con_weight": 0.1,
+  "con_temperature": 0.2,
+
+  "reflection_response_weight": 0.1,
+  "reflection_pool_weight": 1.0,
+  "reflection_residual_weight": 1.0,
+  "reflection_pool_kernel_size": 5,
+
+  "thermal_response_weight": 0.1,
+  "thermal_loss_type": "local_saliency",
+  "thermal_pool_kernel_size": 5,
+  "thermal_eps": 1e-06,
+
+  "freeze_non_response_in_response_stage": false,
+
+  "use_amp": false,
+  "grad_clip": 1.0,
+
+  "response_save_dir": "../train/src/response_stage/checkpoints",
+  "response_visual_dir": "../train/src/response_stage/visuals",
+  "response_loss_log_dir": "../train/src/response_stage/logs",
+
+  "log_interval": 20,
+  "save_interval": 1000,
+  "visualize_interval": 20,
+  "visualize_max_items": 2,
+
+  "resume_response_weight_path": "",
+
+  "seed": 2026
+}

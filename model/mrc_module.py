@@ -1,33 +1,33 @@
 """
-MRF modules for MARCFusion.
+MRC modules for SRCFusion.
 
-This file implements two independent material-aware reliability-contrast
+This file implements two independent modality-adaptive reliability-contrast
 fusion modules:
 
-1. LowFrequencyMRF:
-   Material-guided contrast fusion for low-frequency features.
+1. LowFrequencyMRC:
+   Response-guided contrast fusion for low-frequency features.
 
-2. HighFrequencyMRF:
-   Material-guided reliability selection for high-frequency features.
+2. HighFrequencyMRC:
+   Response-guided reliability selection for high-frequency features.
 
 The modules are designed to be placed after frequency-branch decoding and
 before OutputLayers / IDWT.
 
 Expected inputs:
-    low_ir, low_vis:
+    d_l_ir, d_l_vis:
         [B, C, H_l, W_l]
 
-    high_ir, high_vis:
+    d_h_ir, d_h_vis:
         [B, 3C, H_h, W_h]
 
-    z_m:
-        [B, C_m, H, W] or any spatial size. It will be resized internally.
+    z_rt:
+        [B, C_rt, H, W] or any spatial size. It will be resized internally.
 
 Outputs:
-    low_fused:
+    d_l_f:
         [B, C, H_l, W_l]
 
-    high_fused:
+    d_h_f:
         [B, 3C, H_h, W_h]
 
 No dependency on old FrequenceDomainInteractionBlock or output_attn.
@@ -43,7 +43,7 @@ import torch.nn.functional as F
 
 
 class ConvBNPReLU(nn.Module):
-    """Small Conv-BN-PReLU block used inside MRF modules."""
+    """Small Conv-BN-PReLU block used inside MRC modules."""
 
     def __init__(
         self,
@@ -93,61 +93,61 @@ def resize_like(
     return F.interpolate(x, size=ref.shape[-2:], mode=mode, align_corners=False)
 
 
-class LowFrequencyMRF(nn.Module):
+class LowFrequencyMRC(nn.Module):
     """
-    Low-frequency material-aware contrast fusion module.
+    Low-frequency modality-adaptive contrast fusion module.
 
     Low-frequency features usually contain region structure, object contour,
-    background intensity and material base information. Therefore, this module
-    uses a material-guided Contrast factor to control the interaction between
+    background intensity and response base information. Therefore, this module
+    uses a response-guided Contrast factor to control the interaction between
     infrared and visible low-frequency features.
 
     Main idea:
-        alpha_l = sigmoid(phi_l([low_ir, low_vis, |low_ir-low_vis|, z_m]))
+        C = sigmoid(Psi_C([d_l_ir, d_l_vis, |d_l_ir-d_l_vis|, z_rt]))
 
-        interactive = phi_i([low_ir, low_vis, low_ir * low_vis])
-        base        = phi_b([low_ir, low_vis])
+        d_int_l = phi_i([d_l_ir, d_l_vis, d_l_ir * d_l_vis])
+        d_base_l    = phi_b([d_l_ir, d_l_vis])
 
-        low_fused = alpha_l * interactive + (1 - alpha_l) * base
+        d_l_f = C * d_int_l + (1 - C) * d_base_l
 
     Ablation:
-        - use_material=False:
-            z_m is not used.
+        - use_response=False:
+            z_rt is not used.
         - use_Contrast=False:
-            alpha_l is fixed to 1, so the module only uses interactive fusion.
+            C is fixed to 1, so the module only uses interactive fusion.
     """
 
     def __init__(
         self,
         feature_channels: int = 64,
-        material_channels: int = 64,
+        response_channels: int = 64,
         hidden_channels: int = 64,
-        use_material: bool = True,
+        use_response: bool = True,
         use_contrast: bool = True,
         return_aux: bool = True,
     ) -> None:
         super().__init__()
 
         self.feature_channels = feature_channels
-        self.material_channels = material_channels
+        self.response_channels = response_channels
         self.hidden_channels = hidden_channels
-        self.use_material = use_material
+        self.use_response = use_response
         self.use_contrast = use_contrast
         self.return_aux = return_aux
 
-        # Project material prior to the same channel dimension as low features.
-        if use_material:
-            self.material_proj = nn.Sequential(
-                nn.Conv2d(material_channels, feature_channels, kernel_size=1, bias=False),
+        # Project response representation to the same channel dimension as low features.
+        if use_response:
+            self.response_proj = nn.Sequential(
+                nn.Conv2d(response_channels, feature_channels, kernel_size=1, bias=False),
                 nn.BatchNorm2d(feature_channels),
                 nn.PReLU(feature_channels),
             )
             contrast_in_channels = feature_channels * 4
         else:
-            self.material_proj = None
+            self.response_proj = None
             contrast_in_channels = feature_channels * 3
 
-        # Estimate low-frequency cross-modal contrast factor alpha_l.
+        # Estimate low-frequency cross-modal contrast factor C.
         self.contrast_estimator = nn.Sequential(
             ConvBNPReLU(contrast_in_channels, hidden_channels, kernel_size=3, padding=1),
             nn.Conv2d(hidden_channels, feature_channels, kernel_size=1, bias=True),
@@ -181,57 +181,57 @@ class LowFrequencyMRF(nn.Module):
 
     def forward(
         self,
-        low_ir: torch.Tensor,
-        low_vis: torch.Tensor,
-        z_m: Optional[torch.Tensor] = None,
+        d_l_ir: torch.Tensor,
+        d_l_vis: torch.Tensor,
+        z_rt: Optional[torch.Tensor] = None,
         return_aux: Optional[bool] = None,
     ) -> Tuple[torch.Tensor, Dict[str, Optional[torch.Tensor]]]:
         """
         Args:
-            low_ir:
+            d_l_ir:
                 [B, C, H, W], infrared low-frequency decoded feature.
-            low_vis:
+            d_l_vis:
                 [B, C, H, W], visible low-frequency decoded feature.
-            z_m:
-                [B, C_m, H_z, W_z], material prior.
+            z_rt:
+                [B, C_rt, H_z, W_z], response representation.
             return_aux:
                 Whether to return intermediate tensors.
 
         Returns:
-            low_fused:
+            d_l_f:
                 [B, C, H, W]
             aux:
                 Dictionary containing contrast map and intermediate features.
         """
-        if low_ir.shape != low_vis.shape:
+        if d_l_ir.shape != d_l_vis.shape:
             raise ValueError(
-                f"low_ir and low_vis must have the same shape, got "
-                f"{low_ir.shape} and {low_vis.shape}."
+                f"d_l_ir and d_l_vis must have the same shape, got "
+                f"{d_l_ir.shape} and {d_l_vis.shape}."
             )
-        if low_ir.dim() != 4:
-            raise ValueError("low_ir and low_vis must be 4D tensors: [B, C, H, W].")
-        if low_ir.shape[1] != self.feature_channels:
+        if d_l_ir.dim() != 4:
+            raise ValueError("d_l_ir and d_l_vis must be 4D tensors: [B, C, H, W].")
+        if d_l_ir.shape[1] != self.feature_channels:
             raise ValueError(
                 f"Expected feature_channels={self.feature_channels}, "
-                f"but got low feature channels={low_ir.shape[1]}."
+                f"but got low feature channels={d_l_ir.shape[1]}."
             )
-        if self.use_material and z_m is None:
-            raise ValueError("z_m must be provided when use_material=True.")
+        if self.use_response and z_rt is None:
+            raise ValueError("z_rt must be provided when use_response=True.")
 
         if return_aux is None:
             return_aux = self.return_aux
 
-        diff = torch.abs(low_ir - low_vis)
-        prod = low_ir * low_vis
+        diff = torch.abs(d_l_ir - d_l_vis)
+        prod = d_l_ir * d_l_vis
 
         # Low-frequency interactive feature.
-        interactive = self.interaction_branch(torch.cat([low_ir, low_vis, prod], dim=1))
+        d_int_l = self.interaction_branch(torch.cat([d_l_ir, d_l_vis, prod], dim=1))
 
         # Stable base feature.
 
-        # base = self.base_branch(torch.cat([low_vis, low_ir], dim=1))
+        # base = self.base_branch(torch.cat([d_l_vis, d_l_ir], dim=1))
         # 0521实验
-        # base = self.base_branch(torch.cat([low_vis, low_vis], dim=1))
+        # base = self.base_branch(torch.cat([d_l_vis, d_l_vis], dim=1))
 
         #0727实验
         # low-frequency IR injection test
@@ -239,43 +239,43 @@ class LowFrequencyMRF(nn.Module):
 
         low_base_input = torch.cat(
             [
-                low_vis,
-                (1 - lambda_ir) * low_vis + lambda_ir * low_ir
+                d_l_vis,
+                (1 - lambda_ir) * d_l_vis + lambda_ir * d_l_ir
 
             ],
             dim=1
         )
 
-        base = self.base_branch(low_base_input)
+        d_base_l = self.base_branch(low_base_input)
 
-        # Material-guided contrast estimation.
-        material_feat: Optional[torch.Tensor] = None
-        if self.use_material:
-            material_feat = resize_like(z_m, low_ir)
-            material_feat = self.material_proj(material_feat)
-            contrast_input = torch.cat([low_ir, low_vis, diff, material_feat], dim=1)
+        # Response-guided contrast estimation.
+        response_feat: Optional[torch.Tensor] = None
+        if self.use_response:
+            response_feat = resize_like(z_rt, d_l_ir)
+            response_feat = self.response_proj(response_feat)
+            contrast_input = torch.cat([d_l_ir, d_l_vis, diff, response_feat], dim=1)
         else:
-            contrast_input = torch.cat([low_ir, low_vis, diff], dim=1)
+            contrast_input = torch.cat([d_l_ir, d_l_vis, diff], dim=1)
 
         if self.use_contrast:
-            contrast = self.contrast_estimator(contrast_input)
+            c_map = self.contrast_estimator(contrast_input)
         else:
-            contrast = torch.ones_like(low_ir)
+            c_map = torch.ones_like(d_l_ir)
 
-        low_fused_raw = contrast * interactive + (1.0 - contrast) * base
-        low_fused = self.out_act(self.refine(low_fused_raw) + low_fused_raw)
+        d_l_f_raw = c_map * d_int_l + (1.0 - c_map) * d_base_l
+        d_l_f = self.out_act(self.refine(d_l_f_raw) + d_l_f_raw)
 
         aux: Dict[str, Optional[torch.Tensor]] = {}
         if return_aux:
             aux = {
-                "low_contrast": contrast,
-                "low_interactive": interactive,
-                "low_base": base,
-                "low_material_feat": material_feat,
-                "low_fused_raw": low_fused_raw,
+                "low_contrast": c_map,
+                "low_interactive": d_int_l,
+                "low_base": d_base_l,
+                "low_response_feat": response_feat,
+                "d_l_f_raw": d_l_f_raw,
             }
 
-        return low_fused, aux
+        return d_l_f, aux
 
 
 class HighFrequencyComplementResidual(nn.Module):
@@ -332,23 +332,23 @@ class HighFrequencyComplementResidual(nn.Module):
         return self.project(x)
 
 
-class HighFrequencyMRF(nn.Module):
+class HighFrequencyMRC(nn.Module):
     """
-    High-frequency material-aware reliability fusion module.
+    High-frequency modality-adaptive reliability fusion module.
 
     High-frequency features usually contain edges, textures, thermal boundaries
     and small salient structures. Infrared and visible high-frequency components
-    are relatively independent, so this module uses material-guided reliability
+    are relatively independent, so this module uses response-guided reliability
     weights to select more trustworthy modal details.
 
     Main idea:
-        [w_ir, w_vis] = softmax(phi_h([high_ir, high_vis, |high_ir-high_vis|, z_m]))
+        [q_ir, q_vis] = softmax(Psi_Q([d_h_ir, d_h_vis, |d_h_ir-d_h_vis|, z_rt]))
 
-        high_fused = w_ir * high_ir + w_vis * high_vis
+        d_h_f = q_ir * d_h_ir + q_vis * d_h_vis
 
     Ablation:
-        - use_material=False:
-            reliability is estimated without z_m.
+        - use_response=False:
+            reliability is estimated without z_rt.
         - use_reliability=False:
             fixed equal weights are used.
     """
@@ -356,9 +356,9 @@ class HighFrequencyMRF(nn.Module):
     def __init__(
         self,
         feature_channels: int = 64,
-        material_channels: int = 64,
+        response_channels: int = 64,
         hidden_channels: int = 64,
-        use_material: bool = True,
+        use_response: bool = True,
         use_reliability: bool = True,
         return_aux: bool = True,
         use_complement_residual: bool = False,
@@ -368,9 +368,9 @@ class HighFrequencyMRF(nn.Module):
 
         self.feature_channels = feature_channels
         self.high_channels = feature_channels * 3
-        self.material_channels = material_channels
+        self.response_channels = response_channels
         self.hidden_channels = hidden_channels
-        self.use_material = use_material
+        self.use_response = use_response
         self.use_reliability = use_reliability
         self.return_aux = return_aux
         self.use_complement_residual = use_complement_residual
@@ -379,16 +379,16 @@ class HighFrequencyMRF(nn.Module):
         if self.complement_residual_scale < 0.0:
             raise ValueError("complement_residual_scale must be non-negative.")
 
-        # Project material prior to high-frequency channel dimension.
-        if use_material:
-            self.material_proj = nn.Sequential(
-                nn.Conv2d(material_channels, self.high_channels, kernel_size=1, bias=False),
+        # Project response representation to high-frequency channel dimension.
+        if use_response:
+            self.response_proj = nn.Sequential(
+                nn.Conv2d(response_channels, self.high_channels, kernel_size=1, bias=False),
                 nn.BatchNorm2d(self.high_channels),
                 nn.PReLU(self.high_channels),
             )
             reliability_in_channels = self.high_channels * 4
         else:
-            self.material_proj = None
+            self.response_proj = None
             reliability_in_channels = self.high_channels * 3
 
         # Estimate two modal reliability logits.
@@ -419,79 +419,79 @@ class HighFrequencyMRF(nn.Module):
 
     def forward(
         self,
-        high_ir: torch.Tensor,
-        high_vis: torch.Tensor,
-        z_m: Optional[torch.Tensor] = None,
+        d_h_ir: torch.Tensor,
+        d_h_vis: torch.Tensor,
+        z_rt: Optional[torch.Tensor] = None,
         return_aux: Optional[bool] = None,
     ) -> Tuple[torch.Tensor, Dict[str, Optional[torch.Tensor]]]:
         """
         Args:
-            high_ir:
+            d_h_ir:
                 [B, 3C, H, W], infrared high-frequency decoded feature.
-            high_vis:
+            d_h_vis:
                 [B, 3C, H, W], visible high-frequency decoded feature.
-            z_m:
-                [B, C_m, H_z, W_z], material prior.
+            z_rt:
+                [B, C_rt, H_z, W_z], response representation.
             return_aux:
                 Whether to return intermediate tensors.
 
         Returns:
-            high_fused:
+            d_h_f:
                 [B, 3C, H, W]
             aux:
                 Dictionary containing reliability weights and intermediate features.
         """
-        if high_ir.shape != high_vis.shape:
+        if d_h_ir.shape != d_h_vis.shape:
             raise ValueError(
-                f"high_ir and high_vis must have the same shape, got "
-                f"{high_ir.shape} and {high_vis.shape}."
+                f"d_h_ir and d_h_vis must have the same shape, got "
+                f"{d_h_ir.shape} and {d_h_vis.shape}."
             )
-        if high_ir.dim() != 4:
-            raise ValueError("high_ir and high_vis must be 4D tensors: [B, C, H, W].")
-        if high_ir.shape[1] != self.high_channels:
+        if d_h_ir.dim() != 4:
+            raise ValueError("d_h_ir and d_h_vis must be 4D tensors: [B, C, H, W].")
+        if d_h_ir.shape[1] != self.high_channels:
             raise ValueError(
                 f"Expected high feature channels={self.high_channels}, "
-                f"but got high feature channels={high_ir.shape[1]}."
+                f"but got high feature channels={d_h_ir.shape[1]}."
             )
-        if self.use_material and z_m is None:
-            raise ValueError("z_m must be provided when use_material=True.")
+        if self.use_response and z_rt is None:
+            raise ValueError("z_rt must be provided when use_response=True.")
 
         if return_aux is None:
             return_aux = self.return_aux
 
-        diff = torch.abs(high_ir - high_vis)
+        diff = torch.abs(d_h_ir - d_h_vis)
 
-        material_feat: Optional[torch.Tensor] = None
-        if self.use_material:
-            material_feat = resize_like(z_m, high_ir)
-            material_feat = self.material_proj(material_feat)
-            reliability_input = torch.cat([high_ir, high_vis, diff, material_feat], dim=1)
+        response_feat: Optional[torch.Tensor] = None
+        if self.use_response:
+            response_feat = resize_like(z_rt, d_h_ir)
+            response_feat = self.response_proj(response_feat)
+            reliability_input = torch.cat([d_h_ir, d_h_vis, diff, response_feat], dim=1)
         else:
-            reliability_input = torch.cat([high_ir, high_vis, diff], dim=1)
+            reliability_input = torch.cat([d_h_ir, d_h_vis, diff], dim=1)
 
         if self.use_reliability:
-            B, _, H, W = high_ir.shape
+            B, _, H, W = d_h_ir.shape
             logits = self.reliability_estimator(reliability_input)
             logits = logits.view(B, 2, self.high_channels, H, W)
             weights = torch.softmax(logits, dim=1)
 
-            w_ir = weights[:, 0, :, :, :]
-            w_vis = weights[:, 1, :, :, :]
+            q_ir = weights[:, 0, :, :, :]
+            q_vis = weights[:, 1, :, :, :]
         else:
-            w_ir = torch.full_like(high_ir, 0.5)
-            w_vis = torch.full_like(high_vis, 0.5)
+            q_ir = torch.full_like(d_h_ir, 0.5)
+            q_vis = torch.full_like(d_h_vis, 0.5)
 
-        weighted_ir = w_ir * high_ir
-        weighted_vis = w_vis * high_vis
+        weighted_ir = q_ir * d_h_ir
+        weighted_vis = q_vis * d_h_vis
 
         # Original reliability-controlled convex path.
-        high_fused_raw = weighted_ir + weighted_vis
+        d_h_f_raw = weighted_ir + weighted_vis
 
         # The envelope is detached because it limits execution amplitude rather
         # than training the source branches toward larger feature magnitudes.
         high_envelope = torch.maximum(
-            torch.abs(high_ir),
-            torch.abs(high_vis),
+            torch.abs(d_h_ir),
+            torch.abs(d_h_vis),
         ).detach()
 
         if self.complement_residual is not None:
@@ -499,7 +499,7 @@ class HighFrequencyMRF(nn.Module):
                 [
                     weighted_ir,
                     weighted_vis,
-                    torch.abs(high_ir - high_vis),
+                    torch.abs(d_h_ir - d_h_vis),
                 ],
                 dim=1,
             )
@@ -510,14 +510,14 @@ class HighFrequencyMRF(nn.Module):
                 * torch.tanh(complement_raw)
             )
         else:
-            high_complement_residual = torch.zeros_like(high_fused_raw)
+            high_complement_residual = torch.zeros_like(d_h_f_raw)
 
-        high_fused_with_complement = (
-            high_fused_raw + high_complement_residual
+        d_h_f_with_complement = (
+            d_h_f_raw + high_complement_residual
         )
-        high_fused = self.out_act(
-            self.refine(high_fused_with_complement)
-            + high_fused_with_complement
+        d_h_f = self.out_act(
+            self.refine(d_h_f_with_complement)
+            + d_h_f_with_complement
         )
 
         high_complement_ratio = (
@@ -528,11 +528,11 @@ class HighFrequencyMRF(nn.Module):
         aux: Dict[str, Optional[torch.Tensor]] = {}
         if return_aux:
             aux = {
-                "high_reliability_ir": w_ir,
-                "high_reliability_vis": w_vis,
-                "high_material_feat": material_feat,
-                "high_fused_raw": high_fused_raw,
-                "high_fused_with_complement": high_fused_with_complement,
+                "high_reliability_ir": q_ir,
+                "high_reliability_vis": q_vis,
+                "high_response_feat": response_feat,
+                "d_h_f_raw": d_h_f_raw,
+                "d_h_f_with_complement": d_h_f_with_complement,
                 "high_complement_residual": high_complement_residual,
                 "high_complement_ratio": high_complement_ratio,
                 "high_complement_abs_mean": (
@@ -540,12 +540,12 @@ class HighFrequencyMRF(nn.Module):
                 ),
             }
 
-        return high_fused, aux
+        return d_h_f, aux
 
 
-class MaterialAwareMRF(nn.Module):
+class ModalityAdaptiveMRC(nn.Module):
     """
-    Wrapper module that contains both LowFrequencyMRF and HighFrequencyMRF.
+    Wrapper module that contains both LowFrequencyMRC and HighFrequencyMRC.
 
     This wrapper is optional. It is useful in the main fusion network because
     low-frequency and high-frequency fusion can be called together.
@@ -554,11 +554,11 @@ class MaterialAwareMRF(nn.Module):
     def __init__(
         self,
         feature_channels: int = 64,
-        material_channels: int = 64,
+        response_channels: int = 64,
         hidden_channels: int = 64,
-        use_material: bool = True,
-        use_low_mrf: bool = True,
-        use_high_mrf: bool = True,
+        use_response: bool = True,
+        use_low_mrc: bool = True,
+        use_high_mrc: bool = True,
         use_low_contrast: bool = True,
         use_high_reliability: bool = True,
         return_aux: bool = True,
@@ -568,24 +568,24 @@ class MaterialAwareMRF(nn.Module):
         super().__init__()
 
         self.feature_channels = feature_channels
-        self.use_low_mrf = use_low_mrf
-        self.use_high_mrf = use_high_mrf
+        self.use_low_mrc = use_low_mrc
+        self.use_high_mrc = use_high_mrc
         self.return_aux = return_aux
 
-        self.low_mrf = LowFrequencyMRF(
+        self.low_mrc = LowFrequencyMRC(
             feature_channels=feature_channels,
-            material_channels=material_channels,
+            response_channels=response_channels,
             hidden_channels=hidden_channels,
-            use_material=use_material,
+            use_response=use_response,
             use_contrast=use_low_contrast,
             return_aux=return_aux,
         )
 
-        self.high_mrf = HighFrequencyMRF(
+        self.high_mrc = HighFrequencyMRC(
             feature_channels=feature_channels,
-            material_channels=material_channels,
+            response_channels=response_channels,
             hidden_channels=hidden_channels,
-            use_material=use_material,
+            use_response=use_response,
             use_reliability=use_high_reliability,
             return_aux=return_aux,
             use_complement_residual=use_high_complement_residual,
@@ -594,26 +594,26 @@ class MaterialAwareMRF(nn.Module):
 
     def forward(
         self,
-        low_ir: torch.Tensor,
-        low_vis: torch.Tensor,
-        high_ir: torch.Tensor,
-        high_vis: torch.Tensor,
-        z_m: Optional[torch.Tensor] = None,
+        d_l_ir: torch.Tensor,
+        d_l_vis: torch.Tensor,
+        d_h_ir: torch.Tensor,
+        d_h_vis: torch.Tensor,
+        z_rt: Optional[torch.Tensor] = None,
         return_aux: Optional[bool] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Dict[str, Optional[torch.Tensor]]]]:
         """
         Args:
-            low_ir, low_vis:
+            d_l_ir, d_l_vis:
                 [B, C, H_l, W_l]
-            high_ir, high_vis:
+            d_h_ir, d_h_vis:
                 [B, 3C, H_h, W_h]
-            z_m:
-                [B, C_m, H_z, W_z]
+            z_rt:
+                [B, C_rt, H_z, W_z]
 
         Returns:
-            low_fused:
+            d_l_f:
                 [B, C, H_l, W_l]
-            high_fused:
+            d_h_f:
                 [B, 3C, H_h, W_h]
             aux:
                 {
@@ -624,26 +624,26 @@ class MaterialAwareMRF(nn.Module):
         if return_aux is None:
             return_aux = self.return_aux
 
-        if self.use_low_mrf:
-            low_fused, low_aux = self.low_mrf(
-                low_ir=low_ir,
-                low_vis=low_vis,
-                z_m=z_m,
+        if self.use_low_mrc:
+            d_l_f, low_aux = self.low_mrc(
+                d_l_ir=d_l_ir,
+                d_l_vis=d_l_vis,
+                z_rt=z_rt,
                 return_aux=return_aux,
             )
         else:
-            low_fused = 0.5 * (low_ir + low_vis)
+            d_l_f = 0.5 * (d_l_ir + d_l_vis)
             low_aux = {}
 
-        if self.use_high_mrf:
-            high_fused, high_aux = self.high_mrf(
-                high_ir=high_ir,
-                high_vis=high_vis,
-                z_m=z_m,
+        if self.use_high_mrc:
+            d_h_f, high_aux = self.high_mrc(
+                d_h_ir=d_h_ir,
+                d_h_vis=d_h_vis,
+                z_rt=z_rt,
                 return_aux=return_aux,
             )
         else:
-            high_fused = 0.5 * (high_ir + high_vis)
+            d_h_f = 0.5 * (d_h_ir + d_h_vis)
             high_aux = {}
 
         aux = {
@@ -651,7 +651,7 @@ class MaterialAwareMRF(nn.Module):
             "high": high_aux,
         }
 
-        return low_fused, high_fused, aux
+        return d_l_f, d_h_f, aux
 
 
 # if __name__ == "__main__":
@@ -660,36 +660,36 @@ class MaterialAwareMRF(nn.Module):
 #     H_low, W_low = 64, 64
 #     H_high, W_high = 64, 64
 #
-#     low_ir = torch.randn(B, C, H_low, W_low)
-#     low_vis = torch.randn(B, C, H_low, W_low)
+#     d_l_ir = torch.randn(B, C, H_low, W_low)
+#     d_l_vis = torch.randn(B, C, H_low, W_low)
 #
-#     high_ir = torch.randn(B, 3 * C, H_high, W_high)
-#     high_vis = torch.randn(B, 3 * C, H_high, W_high)
+#     d_h_ir = torch.randn(B, 3 * C, H_high, W_high)
+#     d_h_vis = torch.randn(B, 3 * C, H_high, W_high)
 #
-#     z_m = torch.randn(B, C, 128, 128)
+#     z_rt = torch.randn(B, C, 128, 128)
 #
-#     mrf = MaterialAwareMRF(
+#     mrc = ModalityAdaptiveMRC(
 #         feature_channels=C,
-#         material_channels=C,
+#         response_channels=C,
 #         hidden_channels=64,
-#         use_material=True,
-#         use_low_mrf=True,
-#         use_high_mrf=True,
+#         use_response=True,
+#         use_low_mrc=True,
+#         use_high_mrc=True,
 #         use_low_contrast=True,
 #         use_high_reliability=True,
 #         return_aux=True,
 #     )
 #
-#     low_fused, high_fused, aux = mrf(
-#         low_ir=low_ir,
-#         low_vis=low_vis,
-#         high_ir=high_ir,
-#         high_vis=high_vis,
-#         z_m=z_m,
+#     d_l_f, d_h_f, aux = mrc(
+#         d_l_ir=d_l_ir,
+#         d_l_vis=d_l_vis,
+#         d_h_ir=d_h_ir,
+#         d_h_vis=d_h_vis,
+#         z_rt=z_rt,
 #     )
 #
-#     print("low_fused:", tuple(low_fused.shape))
-#     print("high_fused:", tuple(high_fused.shape))
+#     print("d_l_f:", tuple(d_l_f.shape))
+#     print("d_h_f:", tuple(d_h_f.shape))
 #
 #     print("\nLow aux:")
 #     for k, v in aux["low"].items():
@@ -733,11 +733,11 @@ if __name__ == "__main__":
 
     def warmup_cuda(
         model,
-        low_ir,
-        low_vis,
-        high_ir,
-        high_vis,
-        z_m,
+        d_l_ir,
+        d_l_vis,
+        d_h_ir,
+        d_h_vis,
+        z_rt,
         iters=5,
     ):
         """Warm up CUDA kernels for more stable timing."""
@@ -745,11 +745,11 @@ if __name__ == "__main__":
         with torch.no_grad():
             for _ in range(iters):
                 _ = model(
-                    low_ir=low_ir,
-                    low_vis=low_vis,
-                    high_ir=high_ir,
-                    high_vis=high_vis,
-                    z_m=z_m,
+                    d_l_ir=d_l_ir,
+                    d_l_vis=d_l_vis,
+                    d_h_ir=d_h_ir,
+                    d_h_vis=d_h_vis,
+                    z_rt=z_rt,
                     return_aux=False,
                 )
 
@@ -769,39 +769,39 @@ if __name__ == "__main__":
     # -----------------------------
     B, C = 2, 64
 
-    # Decoder outputs before MRF.
+    # Decoder outputs before MRC.
     # Low-frequency decoded feature:  [B, C, H_l, W_l]
     # High-frequency decoded feature: [B, 3C, H_h, W_h]
     H_low, W_low = 64, 64
     H_high, W_high = 64, 64
 
-    # Material prior z_m is usually generated at shallow feature scale.
+    # Joint response representation z_rt is usually generated at shallow feature scale.
     H_z, W_z = 128, 128
 
-    low_ir = torch.randn(B, C, H_low, W_low, device=device)
-    low_vis = torch.randn(B, C, H_low, W_low, device=device)
+    d_l_ir = torch.randn(B, C, H_low, W_low, device=device)
+    d_l_vis = torch.randn(B, C, H_low, W_low, device=device)
 
-    high_ir = torch.randn(B, 3 * C, H_high, W_high, device=device)
-    high_vis = torch.randn(B, 3 * C, H_high, W_high, device=device)
+    d_h_ir = torch.randn(B, 3 * C, H_high, W_high, device=device)
+    d_h_vis = torch.randn(B, 3 * C, H_high, W_high, device=device)
 
-    z_m = torch.randn(B, C, H_z, W_z, device=device)
+    z_rt = torch.randn(B, C, H_z, W_z, device=device)
 
     # -----------------------------
-    # 3. Build MRF module
+    # 3. Build MRC module
     # -----------------------------
-    mrf = MaterialAwareMRF(
+    mrc = ModalityAdaptiveMRC(
         feature_channels=C,
-        material_channels=C,
+        response_channels=C,
         hidden_channels=64,
-        use_material=True,
-        use_low_mrf=True,
-        use_high_mrf=True,
+        use_response=True,
+        use_low_mrc=True,
+        use_high_mrc=True,
         use_low_contrast=True,
         use_high_reliability=True,
         return_aux=True,
     ).to(device)
 
-    total_params, trainable_params = count_parameters(mrf)
+    total_params, trainable_params = count_parameters(mrc)
     print(f"Total parameters    : {total_params:,}")
     print(f"Trainable parameters: {trainable_params:,}")
 
@@ -810,10 +810,10 @@ if __name__ == "__main__":
     # -----------------------------
     # 4. Inference memory and time test
     # -----------------------------
-    mrf.eval()
+    mrc.eval()
 
     if device.type == "cuda":
-        warmup_cuda(mrf, low_ir, low_vis, high_ir, high_vis, z_m, iters=5)
+        warmup_cuda(mrc, d_l_ir, d_l_vis, d_h_ir, d_h_vis, z_rt, iters=5)
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
 
@@ -826,12 +826,12 @@ if __name__ == "__main__":
         start_time = time.time()
 
         for _ in range(infer_iters):
-            low_fused, high_fused, aux = mrf(
-                low_ir=low_ir,
-                low_vis=low_vis,
-                high_ir=high_ir,
-                high_vis=high_vis,
-                z_m=z_m,
+            d_l_f, d_h_f, aux = mrc(
+                d_l_ir=d_l_ir,
+                d_l_vis=d_l_vis,
+                d_h_ir=d_h_ir,
+                d_h_vis=d_h_vis,
+                z_rt=z_rt,
                 return_aux=True,
             )
 
@@ -841,8 +841,8 @@ if __name__ == "__main__":
         end_time = time.time()
 
     print("\n========== Inference Test ==========")
-    print("low_fused shape :", tuple(low_fused.shape))
-    print("high_fused shape:", tuple(high_fused.shape))
+    print("d_l_f shape :", tuple(d_l_f.shape))
+    print("d_h_f shape:", tuple(d_h_f.shape))
     print(f"Average inference time: {(end_time - start_time) * 1000 / infer_iters:.2f} ms")
 
     print("\nLow aux:")
@@ -856,7 +856,7 @@ if __name__ == "__main__":
     print_cuda_memory("Inference memory usage", device)
 
     # Clear inference tensors.
-    del low_fused, high_fused, aux
+    del d_l_f, d_h_f, aux
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -864,31 +864,31 @@ if __name__ == "__main__":
     # -----------------------------
     # 5. Training forward + backward memory and time test
     # -----------------------------
-    mrf.train()
+    mrc.train()
 
-    low_ir_train = torch.randn(
+    d_l_ir_train = torch.randn(
         B, C, H_low, W_low,
         device=device,
         requires_grad=True,
     )
-    low_vis_train = torch.randn(
+    d_l_vis_train = torch.randn(
         B, C, H_low, W_low,
         device=device,
         requires_grad=True,
     )
 
-    high_ir_train = torch.randn(
+    d_h_ir_train = torch.randn(
         B, 3 * C, H_high, W_high,
         device=device,
         requires_grad=True,
     )
-    high_vis_train = torch.randn(
+    d_h_vis_train = torch.randn(
         B, 3 * C, H_high, W_high,
         device=device,
         requires_grad=True,
     )
 
-    z_m_train = torch.randn(
+    z_rt_train = torch.randn(
         B, C, H_z, W_z,
         device=device,
         requires_grad=True,
@@ -901,17 +901,17 @@ if __name__ == "__main__":
 
     start_time = time.time()
 
-    low_fused, high_fused, aux = mrf(
-        low_ir=low_ir_train,
-        low_vis=low_vis_train,
-        high_ir=high_ir_train,
-        high_vis=high_vis_train,
-        z_m=z_m_train,
+    d_l_f, d_h_f, aux = mrc(
+        d_l_ir=d_l_ir_train,
+        d_l_vis=d_l_vis_train,
+        d_h_ir=d_h_ir_train,
+        d_h_vis=d_h_vis_train,
+        z_rt=z_rt_train,
         return_aux=True,
     )
 
     # Dummy loss for backward memory test.
-    loss = low_fused.mean() + high_fused.mean()
+    loss = d_l_f.mean() + d_h_f.mean()
 
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -926,8 +926,8 @@ if __name__ == "__main__":
     end_time = time.time()
 
     print("\n========== Training Test ==========")
-    print("low_fused shape :", tuple(low_fused.shape))
-    print("high_fused shape:", tuple(high_fused.shape))
+    print("d_l_f shape :", tuple(d_l_f.shape))
+    print("d_h_f shape:", tuple(d_h_f.shape))
     print("loss:", float(loss.detach().cpu()))
     print(f"Forward + backward time: {(end_time - start_time) * 1000:.2f} ms")
 
@@ -940,56 +940,56 @@ if __name__ == "__main__":
 
     ablation_settings = [
         {
-            "name": "w/o material",
-            "kwargs": dict(use_material=False),
+            "name": "w/o response",
+            "kwargs": dict(use_response=False),
             "z_input": None,
         },
         {
-            "name": "w/o low MRF",
-            "kwargs": dict(use_low_mrf=False),
-            "z_input": z_m,
+            "name": "w/o low MRC",
+            "kwargs": dict(use_low_mrc=False),
+            "z_input": z_rt,
         },
         {
-            "name": "w/o high MRF",
-            "kwargs": dict(use_high_mrf=False),
-            "z_input": z_m,
+            "name": "w/o high MRC",
+            "kwargs": dict(use_high_mrc=False),
+            "z_input": z_rt,
         },
         {
             "name": "w/o low contrast",
             "kwargs": dict(use_low_contrast=False),
-            "z_input": z_m,
+            "z_input": z_rt,
         },
         {
             "name": "w/o high reliability",
             "kwargs": dict(use_high_reliability=False),
-            "z_input": z_m,
+            "z_input": z_rt,
         },
     ]
 
     for item in ablation_settings:
         kwargs = dict(
             feature_channels=C,
-            material_channels=C,
+            response_channels=C,
             hidden_channels=64,
-            use_material=True,
-            use_low_mrf=True,
-            use_high_mrf=True,
+            use_response=True,
+            use_low_mrc=True,
+            use_high_mrc=True,
             use_low_contrast=True,
             use_high_reliability=True,
             return_aux=False,
         )
         kwargs.update(item["kwargs"])
 
-        model_ablation = MaterialAwareMRF(**kwargs).to(device)
+        model_ablation = ModalityAdaptiveMRC(**kwargs).to(device)
         model_ablation.eval()
 
         with torch.no_grad():
             lf, hf, _ = model_ablation(
-                low_ir=low_ir,
-                low_vis=low_vis,
-                high_ir=high_ir,
-                high_vis=high_vis,
-                z_m=item["z_input"],
+                d_l_ir=d_l_ir,
+                d_l_vis=d_l_vis,
+                d_h_ir=d_h_ir,
+                d_h_vis=d_h_vis,
+                z_rt=item["z_input"],
                 return_aux=False,
             )
 
@@ -1003,14 +1003,14 @@ if __name__ == "__main__":
     # -----------------------------
     # 7. Final cleanup
     # -----------------------------
-    mrf.zero_grad(set_to_none=True)
+    mrc.zero_grad(set_to_none=True)
 
-    del low_fused, high_fused, aux, loss
-    del low_ir, low_vis, high_ir, high_vis, z_m
-    del low_ir_train, low_vis_train
-    del high_ir_train, high_vis_train
-    del z_m_train
-    del mrf
+    del d_l_f, d_h_f, aux, loss
+    del d_l_ir, d_l_vis, d_h_ir, d_h_vis, z_rt
+    del d_l_ir_train, d_l_vis_train
+    del d_h_ir_train, d_h_vis_train
+    del z_rt_train
+    del mrc
 
     gc.collect()
     if device.type == "cuda":

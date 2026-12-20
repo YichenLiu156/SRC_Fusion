@@ -1,10 +1,10 @@
-# MARC-Fusion
+# SRC-Fusion
 
-This repository contains the PyTorch implementation accompanying the manuscript **"Material-aware selective fusion for infrared-visible images"**.
+This repository contains the PyTorch implementation accompanying the manuscript **"Sensing-Mechanism-Guided Reliability–Contrast Fusion for Infrared–Visible Images"**.
 
-MARC-Fusion learns **material-related cross-modal evidence** from registered infrared-visible image pairs and uses it to support frequency-conditioned fusion decisions. The training procedure contains two stages:
+SRC-Fusion learns **reflection–thermal response cues** from registered infrared-visible image pairs and uses it to support frequency-conditioned fusion decisions. The training procedure contains two stages:
 
-1. **Material-related cross-modal evidence pretraining**
+1. **Sensing-response pretraining**
 2. **Fusion-network training**
 
 The released implementation also includes an overlapping tiled-inference utility for convenient testing on large images. For exact reproduction of the paper-reported evaluation protocol, follow the inference settings described in the manuscript and supplementary material.
@@ -14,16 +14,20 @@ The released implementation also includes an overlapping tiled-inference utility
 A recommended project layout is:
 
 ```text
-MARC-Fusion/
+SRC_Fusion/
 ├── model/
-│   └── marc_fusion_net.py
+│   ├── src_backbone.py
+│   ├── response_module.py
+│   ├── mrc_module.py
+│   └── src_fusion_net.py
 ├── metric/
-│   └── marc_losses.py
+│   └── src_losses.py
 ├── utils/
 ├── params/
 │   └── default/
+│       ├── response_network.json
 │       ├── fusion_network.json
-│       ├── train_material.json
+│       ├── train_response.json
 │       ├── train_fusion.json
 │       └── fusion_test.json
 ├── datasets/
@@ -34,10 +38,13 @@ MARC-Fusion/
 │       ├── ir/
 │       └── vi/
 ├── weights/
-│   └── marc_fusion_best.pth
-├── train_material.py
-├── train_fusion.py
-├── test_fusion.py
+│   └── anonymous_review_materials/
+│       └── weights_src_fusion_best.pth
+├── train/
+│   ├── train_response.py
+│   └── train_fusion.py
+├── validation/
+│   └── test_fusion.py
 └── README.md
 ```
 
@@ -84,7 +91,7 @@ dataset_root/
 - Supported formats are `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tif`, and `.tiff`.
 - Images are loaded as single-channel images. RGB visible images are converted to grayscale by the current data loader.
 - Training patch sizes must be even because the network uses DWT/IDWT operations.
-- Material-stage training requires at least two paired samples because negative samples are drawn from a different registered image pair.
+- Response-stage training requires at least two paired samples because negative samples are drawn from a different registered image pair.
 
 ### Recommended training and testing layout
 
@@ -102,15 +109,15 @@ Set the paths in the configuration files as follows:
 
 ```json
 {
-  "train_ir_dir": "./datasets/train/ir",
-  "train_vis_dir": "./datasets/train/vi"
+  "train_ir_dir": "../datasets/train/ir",
+  "train_vis_dir": "../datasets/train/vi"
 }
 ```
 
 ```json
 {
-  "test_ir_dir": "./datasets/test/ir",
-  "test_vis_dir": "./datasets/test/vi"
+  "test_ir_dir": "../datasets/test/ir",
+  "test_vis_dir": "../datasets/test/vi"
 }
 ```
 
@@ -137,22 +144,23 @@ ir/0002.png vi/0002.png
 
 ## Pretrained Weights
 
-The released MARC-Fusion weights used for testing and reproduction are available from the GitHub release:
+The released SRC-Fusion weights used for testing and reproduction are available from the GitHub release:
 
-> **[MARC-Fusion pretrained weights](https://github.com/YichenLiu156/MARC_Fusion/releases/tag/Weights)**
+> **[SRC-Fusion pretrained weights](https://github.com/YichenLiu156/SRC_Fusion/releases/tag/Weights)**
 
-Download the released `.pth` file and place it in the `weights/` directory. The examples below use:
+Download the released `.pth` file and place it in `weights/anonymous_review_materials/`. The examples below use:
 
 ```text
 weights/
-└── marc_fusion_best.pth
+└── anonymous_review_materials/
+    └── weights_src_fusion_best.pth
 ```
 
 The test configuration should contain:
 
 ```json
 {
-  "fusion_weight_path": "./weights/marc_fusion_best.pth"
+  "fusion_weight_path": "../weights/anonymous_review_materials/weights_src_fusion_best.pth"
 }
 ```
 
@@ -165,7 +173,7 @@ The scripts use JSON configuration files. Before running a script, check the `js
 Recommended configuration files:
 
 ```text
-params/default/train_material.json
+params/default/train_response.json
 params/default/train_fusion.json
 params/default/fusion_test.json
 params/default/fusion_network.json
@@ -174,7 +182,7 @@ params/default/fusion_network.json
 The recommended organization separates responsibilities:
 
 - `fusion_network.json`: network architecture and model-side forward settings.
-- `train_material.json`: Stage-1 training settings.
+- `train_response.json`: Stage-1 training settings.
 - `train_fusion.json`: Stage-2 training settings.
 - `fusion_test.json`: test data, checkpoint, and inference/output settings.
 
@@ -186,28 +194,28 @@ Paths inside JSON files are resolved relative to the directory from which the Py
 
 The paper uses RoadScene for both training stages with random `128 x 128` crops.
 
-### Stage 1: Material-Related Cross-Modal Evidence Pretraining
+### Stage 1: Sensing-Response Pretraining
 
-Edit `params/default/train_material.json`.
+Edit `params/default/train_response.json`.
 
 For the paper-reported setting, use:
 
 ```json
 {
-  "network_config_path": "./params/default/fusion_network.json",
-  "train_ir_dir": "./datasets/train/ir",
-  "train_vis_dir": "./datasets/train/vi",
+  "network_config_path": "../params/default/fusion_network.json",
+  "train_ir_dir": "../datasets/train/ir",
+  "train_vis_dir": "../datasets/train/vi",
   "train_list": "",
 
-  "material_epochs": 30,
+  "response_epochs": 30,
   "batch_size": 8,
   "train_patch_size": 128,
   "neg_patch_size": 128,
 
-  "material_save_dir": "./outputs/material/checkpoints",
-  "material_visual_dir": "./outputs/material/visuals",
-  "material_loss_log_dir": "./outputs/material/logs",
-  "resume_material_weight_path": ""
+  "response_save_dir": "../outputs/response/checkpoints",
+  "response_visual_dir": "../outputs/response/visuals",
+  "response_loss_log_dir": "../outputs/response/logs",
+  "resume_response_weight_path": ""
 }
 ```
 
@@ -223,7 +231,7 @@ Batch size       : 8
 Patch size       : 128 x 128
 ```
 
-The material objective uses the reported weights:
+The response objective uses the reported weights:
 
 ```text
 lambda_rec = 1.0
@@ -232,51 +240,51 @@ lambda_c = 0.1
 tau = 0.2
 ```
 
-Negative samples for the stability contrastive loss are drawn from a different registered image pair.
+Negative samples for the perturbation-consistency loss are drawn from a different registered image pair.
 
 Run:
 
 ```bash
-python train_material.py
+(cd train && PYTHONPATH=.. python train_response.py)
 ```
 
-The material-stage checkpoints are saved to the directory specified by `material_save_dir`. The final checkpoint is saved as:
+The response-stage checkpoints are saved to the directory specified by `response_save_dir`. The final checkpoint is saved as:
 
 ```text
-material_final.pth
+response_final.pth
 ```
 
-To resume material training, set:
+To resume response training, set:
 
 ```json
 {
-  "resume_material_weight_path": "./outputs/material/checkpoints/material_epoch_XXX.pth"
+  "resume_response_weight_path": "../outputs/response/checkpoints/response_epoch_XXX.pth"
 }
 ```
 
 ### Stage 2: Fusion-Network Training
 
-After Stage-1 pretraining, edit `params/default/train_fusion.json` and point `pretrained_material_weight_path` to the Stage-1 checkpoint.
+After Stage-1 pretraining, edit `params/default/train_fusion.json` and point `pretrained_response_weight_path` to the Stage-1 checkpoint.
 
 For the paper-reported setting, use:
 
 ```json
 {
-  "network_config_path": "./params/default/fusion_network.json",
-  "train_ir_dir": "./datasets/train/ir",
-  "train_vis_dir": "./datasets/train/vi",
+  "network_config_path": "../params/default/fusion_network.json",
+  "train_ir_dir": "../datasets/train/ir",
+  "train_vis_dir": "../datasets/train/vi",
 
-  "pretrained_material_weight_path": "./outputs/material/checkpoints/material_final.pth",
+  "pretrained_response_weight_path": "../outputs/response/checkpoints/response_final.pth",
   "resume_fusion_weight_path": "",
 
   "fusion_epochs": 133,
   "batch_size": 4,
   "train_patch_size": 128,
-  "freeze_material_in_fusion": true,
+  "freeze_response_in_fusion": true,
 
-  "fusion_save_dir": "./outputs/fusion/checkpoints",
-  "fusion_visual_dir": "./outputs/fusion/visuals",
-  "fusion_loss_log_dir": "./outputs/fusion/logs"
+  "fusion_save_dir": "../outputs/fusion/checkpoints",
+  "fusion_visual_dir": "../outputs/fusion/visuals",
+  "fusion_loss_log_dir": "../outputs/fusion/logs"
 }
 ```
 
@@ -291,14 +299,14 @@ Batch size       : 4
 Patch size       : 128 x 128
 ```
 
-The material-related cross-modal evidence-acquisition branch is frozen during Stage-2 fusion training.
+The sensing-response extraction branch is frozen during Stage-2 fusion training.
 
 The checkpoint used for the results reported in the paper is the **fusion checkpoint at epoch 133**. If training is resumed from an intermediate checkpoint, preserve the effective epoch numbering so that the selected reported checkpoint remains identifiable.
 
 Run:
 
 ```bash
-python train_fusion.py
+(cd train && PYTHONPATH=.. python train_fusion.py)
 ```
 
 The fusion-stage checkpoints are saved to `fusion_save_dir`. A final checkpoint may also be saved as:
@@ -311,7 +319,7 @@ To resume fusion training, set for example:
 
 ```json
 {
-  "resume_fusion_weight_path": "./outputs/fusion/checkpoints/fusion_epoch_020.pth"
+  "resume_fusion_weight_path": "../outputs/fusion/checkpoints/fusion_epoch_020.pth"
 }
 ```
 
@@ -335,37 +343,37 @@ A minimal test configuration is:
 
 ```json
 {
-  "network_config_path": "./params/default/fusion_network.json",
-  "test_ir_dir": "./datasets/test/ir",
-  "test_vis_dir": "./datasets/test/vi",
+  "network_config_path": "../params/default/fusion_network.json",
+  "test_ir_dir": "../datasets/test/ir",
+  "test_vis_dir": "../datasets/test/vi",
   "test_list": "",
-  "fusion_weight_path": "./weights/marc_fusion_best.pth",
+  "fusion_weight_path": "../weights/anonymous_review_materials/weights_src_fusion_best.pth",
 
-  "test_fused_save_dir": "./validation/marc_fusion/fused",
-  "test_visual_save_dir": "./validation/marc_fusion/visual",
+  "test_fused_save_dir": "../validation/src_fusion/fused",
+  "test_visual_save_dir": "../validation/src_fusion/visual",
 
   "test_save_feature_maps": false,
   "test_save_feature_npy": false,
-  "test_material_intervention": "none"
+  "test_response_intervention": "none"
 }
 ```
 
 Run:
 
 ```bash
-python test_fusion.py
+(cd validation && PYTHONPATH=.. python test_fusion.py)
 ```
 
 The fused images are saved to:
 
 ```text
-validation/marc_fusion/fused/
+validation/src_fusion/fused/
 ```
 
 Side-by-side visualizations are saved to:
 
 ```text
-validation/marc_fusion/visual/
+validation/src_fusion/visual/
 ```
 
 ### Paper-reported inference protocol
@@ -404,7 +412,7 @@ Because overlapping tiles, border cropping, and Hann-window blending can change 
 When `test_save_feature_maps` is enabled, the following response maps can be saved:
 
 ```text
-validation/marc_fusion/
+validation/src_fusion/
 ├── zr/
 ├── ze/
 ├── c/
@@ -414,8 +422,8 @@ validation/marc_fusion/
 
 where:
 
-- `zr` is the reflection-response-biased material-related response.
-- `ze` is the thermal-response-biased material-related response.
+- `zr` is the reflection response.
+- `ze` is the thermal response.
 - `c` is the low-frequency cross-modal response contrast map.
 - `qir` is the infrared high-frequency reliability response.
 - `qvis` is the visible high-frequency reliability response.
@@ -443,7 +451,7 @@ Stage 2 dataset           : RoadScene
 Stage 2 patch size        : 128 x 128
 Stage 2 batch size        : 4
 Stage 2 learning rate     : 2e-5
-Material branch in Stage 2: frozen
+Response branch in Stage 2: frozen
 Reported fusion checkpoint: epoch 133
 
 Weight decay              : 0
@@ -459,7 +467,7 @@ For exact checkpoint portability, keep the network architecture configuration sy
 
 ```text
 outputs/
-├── material/
+├── response/
 │   ├── checkpoints/
 │   ├── visuals/
 │   └── logs/
@@ -469,7 +477,7 @@ outputs/
     └── logs/
 
 validation/
-└── marc_fusion/
+└── src_fusion/
     ├── fused/
     ├── visual/
     ├── zr/

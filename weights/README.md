@@ -1,17 +1,17 @@
 # Pretrained Weights
 
-The pretrained MARC-Fusion weights used for testing and reproduction are available from the official GitHub release:
+The pretrained SRC-Fusion weights used for testing and reproduction are available from the official GitHub release:
 
-https://github.com/YichenLiu156/MARC_Fusion/releases/tag/Weights
+https://github.com/YichenLiu156/SRC_Fusion/releases/tag/Weights
 
 ## Usage
 
-1. Download the released MARC-Fusion weight file from the link above.
-2. Place the weight file in this `weights/` directory.
+1. Download the released SRC-Fusion weight file from the link above.
+2. Place the weight file in `weights/anonymous_review_materials/`.
 3. If necessary, rename the released file to:
 
 ```text
-fusion_weights.pth
+weights_src_fusion_best.pth
 ```
 
 The expected directory layout is:
@@ -19,14 +19,15 @@ The expected directory layout is:
 ```text
 weights/
 ├── README.md
-└── fusion_weights.pth
+└── anonymous_review_materials/
+    └── weights_src_fusion_best.pth
 ```
 
 Then set the testing configuration to:
 
 ```json
 {
-  "fusion_weight_path": "./weights/marc_fusion_best.pth"
+  "fusion_weight_path": "../weights/anonymous_review_materials/weights_src_fusion_best.pth"
 }
 ```
 

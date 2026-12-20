@@ -6,10 +6,10 @@ import torch
 import torch.nn as nn
 
 
-from model.marc_backbone import FDEncoder, FDDecoder, OutputLayers
+from model.src_backbone import FDEncoder, FDDecoder, OutputLayers
 
-from model.material_module import MaterialPriorExtractor
-from model.mrc_module import MaterialAwareMRF
+from model.response_module import SensingResponseExtractor
+from model.mrc_module import ModalityAdaptiveMRC
 
 from utils.get_args import GetArgs
 
@@ -25,9 +25,9 @@ def get_arg(args, name: str, default: Any):
     return getattr(args, name, default)
 
 
-class MARCFusionNet(nn.Module):
+class SRCFusionNet(nn.Module):
     """
-    Material-aware Reliability-Contrast Fusion Network.
+    Sensing-Mechanism-Guided Reliability–Contrast Fusion Network.
 
     整体流程：
 
@@ -35,15 +35,15 @@ class MARCFusionNet(nn.Module):
           ↓
         独立或共享 FDEncoder
           ↓
-        E_IR^1, E_VIS^1
+        E_IR^S, E_VIS^S
           ↓
-        MaterialPriorExtractor 得到 z_m
+        SensingResponseExtractor 得到 z_rt
           ↓
         DWT + 低频/高频编码
           ↓
         FDDecoder 得到 IR/VIS 的低频和高频解码特征
           ↓
-        MRF^L / MRF^H
+        MRC^L / MRC^H
           ↓
         OutputLayers + IDWT
           ↓
@@ -51,9 +51,9 @@ class MARCFusionNet(nn.Module):
 
     支持两个阶段：
 
-        stage="pretrain_material":
-            输出 recon_ir, recon_vis, z_m
-            不经过 MRF，不输出 fused
+        stage="pretrain_response":
+            输出 recon_ir, recon_vis, z_rt
+            不经过 MRC，不输出 fused
 
         stage="fusion":
             输出 fused
@@ -85,23 +85,23 @@ class MARCFusionNet(nn.Module):
         self.return_reconstruction_default = get_arg(args, "return_reconstruction", True)
 
         # -----------------------------
-        # 2. Material module parameters
+        # 2. Response module parameters
         # -----------------------------
-        self.use_material = get_arg(args, "use_material", True)
+        self.use_response = get_arg(args, "use_response", True)
 
-        self.material_mode = get_arg(args, "material_mode", "downsampled_ssm")
-        self.material_hidden_channels = get_arg(args, "material_hidden_channels", self.base_channels)
-        self.material_out_channels = get_arg(args, "material_out_channels", self.base_channels)
-        self.material_downsample_ratio = get_arg(args, "material_downsample_ratio", 2)
-        self.material_bidirectional = get_arg(args, "material_bidirectional", True)
+        self.response_mode = get_arg(args, "response_mode", "downsampled_ssm")
+        self.response_hidden_channels = get_arg(args, "response_hidden_channels", self.base_channels)
+        self.response_out_channels = get_arg(args, "response_out_channels", self.base_channels)
+        self.response_downsample_ratio = get_arg(args, "response_downsample_ratio", 2)
+        self.response_bidirectional = get_arg(args, "response_bidirectional", True)
 
         # -----------------------------
-        # 3. MRF parameters
+        # 3. MRC parameters
         # -----------------------------
-        self.mrf_hidden_channels = get_arg(args, "mrf_hidden_channels", self.base_channels)
+        self.mrc_hidden_channels = get_arg(args, "mrc_hidden_channels", self.base_channels)
 
-        self.use_low_mrf = get_arg(args, "use_low_mrf", True)
-        self.use_high_mrf = get_arg(args, "use_high_mrf", True)
+        self.use_low_mrc = get_arg(args, "use_low_mrc", True)
+        self.use_high_mrc = get_arg(args, "use_high_mrc", True)
         self.use_low_contrast = get_arg(args, "use_low_contrast", True)
         self.use_high_reliability = get_arg(args, "use_high_reliability", True)
 
@@ -130,20 +130,20 @@ class MARCFusionNet(nn.Module):
             )
 
         # -----------------------------
-        # 5. Material prior extractor
+        # 5. Sensing-response extractor
         # -----------------------------
-        if self.use_material:
-            self.material_extractor = MaterialPriorExtractor(
+        if self.use_response:
+            self.response_extractor = SensingResponseExtractor(
                 in_channels=self.base_channels,
-                hidden_channels=self.material_hidden_channels,
-                out_channels=self.material_out_channels,
-                mode=self.material_mode,
-                downsample_ratio=self.material_downsample_ratio,
-                bidirectional=self.material_bidirectional,
+                hidden_channels=self.response_hidden_channels,
+                out_channels=self.response_out_channels,
+                mode=self.response_mode,
+                downsample_ratio=self.response_downsample_ratio,
+                bidirectional=self.response_bidirectional,
                 return_aux=self.return_aux_default,
             )
         else:
-            self.material_extractor = None
+            self.response_extractor = None
 
         # -----------------------------
         # 6. Frequency decoder
@@ -153,15 +153,15 @@ class MARCFusionNet(nn.Module):
         )
 
         # -----------------------------
-        # 7. MRF module
+        # 7. MRC module
         # -----------------------------
-        self.mrf = MaterialAwareMRF(
+        self.mrc = ModalityAdaptiveMRC(
             feature_channels=self.base_channels,
-            material_channels=self.material_out_channels,
-            hidden_channels=self.mrf_hidden_channels,
-            use_material=self.use_material,
-            use_low_mrf=self.use_low_mrf,
-            use_high_mrf=self.use_high_mrf,
+            response_channels=self.response_out_channels,
+            hidden_channels=self.mrc_hidden_channels,
+            use_response=self.use_response,
+            use_low_mrc=self.use_low_mrc,
+            use_high_mrc=self.use_high_mrc,
             use_low_contrast=self.use_low_contrast,
             use_high_reliability=self.use_high_reliability,
             return_aux=self.return_aux_default,
@@ -293,75 +293,75 @@ class MARCFusionNet(nn.Module):
             "vis": vis_pack,
         }
 
-    def _extract_material(
+    def _extract_response(
         self,
         e_ir_1: torch.Tensor,
         e_vis_1: torch.Tensor,
         return_aux: bool,
     ) -> Tuple[Optional[torch.Tensor], Dict[str, Optional[torch.Tensor]]]:
         """
-        从 IR/VIS 浅层特征中提取材质先验 z_m。
+        从 IR/VIS 浅层特征中提取反射—热响应表征 z_rt。
         """
-        if not self.use_material:
+        if not self.use_response:
             return None, {}
 
-        z_m, material_aux = self.material_extractor(
+        z_rt, response_aux = self.response_extractor(
             e_ir_1,
             e_vis_1,
             return_aux=return_aux,
         )
 
-        return z_m, material_aux
+        return z_rt, response_aux
 
-    def _apply_material_intervention(
+    def _apply_response_intervention(
             self,
-            z_m: Optional[torch.Tensor],
-            material_intervention: str = "none",
+            z_rt: Optional[torch.Tensor],
+            response_intervention: str = "none",
     ) -> Optional[torch.Tensor]:
         """
-        材质先验干预函数，用于消融实验。
+        反射—热响应表征干预函数，用于消融实验。
 
-        material_intervention:
+        response_intervention:
             "none" / "full" / "normal":
-                不干预，使用原始 z_m = [z_r, z_e]
+                不干预，使用原始 z_rt = [z_r, z_e]
 
-            "zero" / "zero_zm" / "wo_material":
-                z_m = [0, 0]
+            "zero" / "zero_zrt" / "wo_response":
+                z_rt = [0, 0]
 
             "only_zr":
-                z_m = [z_r, 0]
+                z_rt = [z_r, 0]
 
             "only_ze":
-                z_m = [0, z_e]
+                z_rt = [0, z_e]
 
             "swap":
-                z_m = [z_e, z_r]
+                z_rt = [z_e, z_r]
         """
-        if z_m is None:
+        if z_rt is None:
             return None
 
-        if material_intervention is None:
-            material_intervention = "none"
+        if response_intervention is None:
+            response_intervention = "none"
 
-        mode = str(material_intervention).lower()
+        mode = str(response_intervention).lower()
 
         if mode in {"none", "full", "normal"}:
-            return z_m
+            return z_rt
 
-        if mode in {"zero", "zero_zm", "wo_material", "without_material"}:
-            return torch.zeros_like(z_m)
+        if mode in {"zero", "zero_zrt", "wo_response", "without_response"}:
+            return torch.zeros_like(z_rt)
 
-        if z_m.dim() != 4:
-            raise ValueError(f"z_m should be [B, C, H, W], got {z_m.shape}")
+        if z_rt.dim() != 4:
+            raise ValueError(f"z_rt should be [B, C, H, W], got {z_rt.shape}")
 
-        c = z_m.shape[1]
+        c = z_rt.shape[1]
 
         if c % 2 != 0:
             raise ValueError(
-                f"z_m channel number must be even for z_r / z_e split, got {c}."
+                f"z_rt channel number must be even for z_r / z_e split, got {c}."
             )
 
-        z_r, z_e = torch.chunk(z_m, chunks=2, dim=1)
+        z_r, z_e = torch.chunk(z_rt, chunks=2, dim=1)
 
         if mode in {"only_zr", "zr", "keep_zr"}:
             z_e_zero = torch.zeros_like(z_e)
@@ -375,7 +375,7 @@ class MARCFusionNet(nn.Module):
             return torch.cat([z_e, z_r], dim=1)
 
         raise ValueError(
-            f"Unsupported material_intervention: {material_intervention}. "
+            f"Unsupported response_intervention: {response_intervention}. "
             f"Expected 'none', 'zero', 'only_zr', 'only_ze', or 'swap'."
         )
 
@@ -415,41 +415,41 @@ class MARCFusionNet(nn.Module):
     def _fuse_decoded_features(
         self,
         decoder_out: Dict[str, Dict[str, torch.Tensor]],
-        z_m: Optional[torch.Tensor],
+        z_rt: Optional[torch.Tensor],
         return_aux: bool,
     ) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Dict[str, Optional[torch.Tensor]]]]:
         """
-        使用 MRF 融合 decoder 后的 low/high 特征。
+        使用 MRC 融合 decoder 后的 low/high 特征。
         """
-        low_ir = decoder_out["ir"]["low"]
-        low_vis = decoder_out["vis"]["low"]
+        d_l_ir = decoder_out["ir"]["low"]
+        d_l_vis = decoder_out["vis"]["low"]
 
-        high_ir = decoder_out["ir"]["high"]
-        high_vis = decoder_out["vis"]["high"]
+        d_h_ir = decoder_out["ir"]["high"]
+        d_h_vis = decoder_out["vis"]["high"]
 
-        low_fused, high_fused, mrf_aux = self.mrf(
-            low_ir=low_ir,
-            low_vis=low_vis,
-            high_ir=high_ir,
-            high_vis=high_vis,
-            z_m=z_m,
+        d_l_f, d_h_f, mrc_aux = self.mrc(
+            d_l_ir=d_l_ir,
+            d_l_vis=d_l_vis,
+            d_h_ir=d_h_ir,
+            d_h_vis=d_h_vis,
+            z_rt=z_rt,
             return_aux=return_aux,
         )
 
-        return low_fused, high_fused, mrf_aux
+        return d_l_f, d_h_f, mrc_aux
 
     def _output_fused_image(
         self,
-        low_fused: torch.Tensor,
-        high_fused: torch.Tensor,
+        d_l_f: torch.Tensor,
+        d_h_f: torch.Tensor,
     ) -> Dict[str, Dict[str, torch.Tensor]]:
         """
         将融合后的 low/high 特征送入 OutputLayers，并通过 IDWT 输出融合图像。
         """
         decoder_out_fused = {
             "fused": {
-                "low": low_fused,
-                "high": high_fused,
+                "low": d_l_f,
+                "high": d_h_f,
             }
         }
 
@@ -464,7 +464,7 @@ class MARCFusionNet(nn.Module):
     # Stage forward functions
     # =========================================================
 
-    def forward_pretrain_material(
+    def forward_pretrain_response(
             self,
             ir: torch.Tensor,
             vis: torch.Tensor,
@@ -472,20 +472,20 @@ class MARCFusionNet(nn.Module):
             return_wavelet_detail: bool = False,
     ) -> Dict[str, Any]:
         """
-        第一阶段：材质表征预训练阶段。
+        第一阶段：响应表征预训练阶段。
 
         该阶段：
             1. 提取 IR/VIS 浅层特征
-            2. 得到 z_m
+            2. 得到 z_rt
             3. 分别重建 IR / VIS
-            4. 不进行融合，不经过 MRF
+            4. 不进行融合，不经过 MRC
         """
         encoded = self._encode_pair(ir, vis)
 
         e_ir_1 = encoded["ir"]["stem"]
         e_vis_1 = encoded["vis"]["stem"]
 
-        z_m, material_aux = self._extract_material(
+        z_rt, response_aux = self._extract_response(
             e_ir_1,
             e_vis_1,
             return_aux=return_aux,
@@ -495,13 +495,13 @@ class MARCFusionNet(nn.Module):
         recon_out = self._reconstruct_modal_images(decoder_out)
 
         outputs = {
-            "stage": "pretrain_material",
+            "stage": "pretrain_response",
 
             "recon_ir": recon_out["ir"]["image"],
             "recon_vis": recon_out["vis"]["image"],
 
-            "z_m": z_m,
-            "material_aux": material_aux,
+            "z_rt": z_rt,
+            "response_aux": response_aux,
         }
 
         # 只返回 low/high 小波系数细节，用于小波域重建损失。
@@ -524,16 +524,16 @@ class MARCFusionNet(nn.Module):
         vis: torch.Tensor,
         return_aux: bool,
         return_reconstruction: bool,
-        material_intervention: str = "none"
+        response_intervention: str = "none"
     ) -> Dict[str, Any]:
         """
         第二阶段：完整融合训练 / 测试阶段。
 
         该阶段：
             1. 提取 IR/VIS 浅层特征
-            2. 得到 z_m
+            2. 得到 z_rt
             3. 分别解码 IR/VIS low/high features
-            4. 使用 MRF 融合 low/high features
+            4. 使用 MRC 融合 low/high features
             5. 使用 OutputLayers + IDWT 得到融合图像
             6. 可选返回 recon_ir / recon_vis
         """
@@ -542,39 +542,39 @@ class MARCFusionNet(nn.Module):
         e_ir_1 = encoded["ir"]["stem"]
         e_vis_1 = encoded["vis"]["stem"]
 
-        z_m, material_aux = self._extract_material(
+        z_rt, response_aux = self._extract_response(
             e_ir_1,
             e_vis_1,
             return_aux=return_aux,
         )
 
-        # 保存原始 z_m，方便后续调试或对比
-        z_m_raw = z_m
+        # 保存原始 z_rt，方便后续调试或对比
+        z_rt_raw = z_rt
 
         # --------------------------------------------------
-        # Material intervention for ablation study
-        # 实验1：material_intervention="zero" 时，将 z_m 置零
+        # Response intervention for ablation study
+        # 实验1：response_intervention="zero" 时，将 z_rt 置零
         # --------------------------------------------------
-        z_m = self._apply_material_intervention(
-            z_m=z_m,
-            material_intervention=material_intervention,
+        z_rt = self._apply_response_intervention(
+            z_rt=z_rt,
+            response_intervention=response_intervention,
         )
 
         decoder_out = self._decode_pair(encoded)
 
-        low_fused, high_fused, mrf_aux = self._fuse_decoded_features(
+        d_l_f, d_h_f, mrc_aux = self._fuse_decoded_features(
             decoder_out=decoder_out,
-            z_m=z_m,
+            z_rt=z_rt,
             return_aux=return_aux,
         )
 
         fused_out = self._output_fused_image(
-            low_fused=low_fused,
-            high_fused=high_fused,
+            d_l_f=d_l_f,
+            d_h_f=d_h_f,
         )
 
         fused_pack = fused_out["fused"]
-        high_aux = mrf_aux.get("high", {}) if isinstance(mrf_aux, dict) else {}
+        high_aux = mrc_aux.get("high", {}) if isinstance(mrc_aux, dict) else {}
 
         outputs = {
             "stage": "fusion",
@@ -667,16 +667,16 @@ class MARCFusionNet(nn.Module):
                 fused_pack["image"].new_zeros([]),
             ),
 
-            # z_m 是干预后的材质先验。
-            # 当 material_intervention="zero" 时，这里就是全零。
-            "z_m": z_m,
+            # z_rt 是干预后的反射—热响应表征。
+            # 当 response_intervention="zero" 时，这里就是全零。
+            "z_rt": z_rt,
 
-            # z_m_raw 是干预前的原始材质先验，便于调试。
-            "z_m_raw": z_m_raw,
+            # z_rt_raw 是干预前的原始反射—热响应表征，便于调试。
+            "z_rt_raw": z_rt_raw,
 
-            "material_intervention": material_intervention,
-            "material_aux": material_aux,
-            "mrf_aux": mrf_aux,
+            "response_intervention": response_intervention,
+            "response_aux": response_aux,
+            "mrc_aux": mrc_aux,
         }
 
         if return_reconstruction:
@@ -694,8 +694,8 @@ class MARCFusionNet(nn.Module):
             outputs.update({
                 "encoded": encoded,
                 "decoder_out": decoder_out,
-                "low_fused_feat": low_fused,
-                "high_fused_feat": high_fused,
+                "d_l_f_feat": d_l_f,
+                "d_h_f_feat": d_h_f,
                 "fused_detail": fused_out,
             })
 
@@ -713,7 +713,7 @@ class MARCFusionNet(nn.Module):
             return_aux: Optional[bool] = None,
             return_reconstruction: Optional[bool] = None,
             return_wavelet_detail: bool = False,
-            material_intervention: str = "none",
+            response_intervention: str = "none",
     ) -> Dict[str, Any]:
         """
         Args:
@@ -722,7 +722,7 @@ class MARCFusionNet(nn.Module):
             vis:
                 [B, 1, H, W] 可见光图像
             stage:
-                "pretrain_material" 或 "fusion"
+                "pretrain_response" 或 "fusion"
             return_aux:
                 是否返回中间特征
             return_reconstruction:
@@ -748,8 +748,8 @@ class MARCFusionNet(nn.Module):
         if return_reconstruction is None:
             return_reconstruction = self.return_reconstruction_default
 
-        if stage in {"pretrain", "pretrain_material", "material"}:
-            return self.forward_pretrain_material(
+        if stage in {"pretrain", "pretrain_response", "response"}:
+            return self.forward_pretrain_response(
                 ir=ir,
                 vis=vis,
                 return_aux=return_aux,
@@ -762,19 +762,19 @@ class MARCFusionNet(nn.Module):
                 vis=vis,
                 return_aux=return_aux,
                 return_reconstruction=return_reconstruction,
-                material_intervention=material_intervention,
+                response_intervention=response_intervention,
             )
 
         raise ValueError(
             f"Unsupported stage: {stage}. "
-            f"Expected 'pretrain_material' or 'fusion'."
+            f"Expected 'pretrain_response' or 'fusion'."
         )
 
     # =========================================================
     # Trainable stage control
     # =========================================================
 
-    def set_train_stage(self, stage: str, freeze_material: Optional[bool] = None):
+    def set_train_stage(self, stage: str, freeze_response: Optional[bool] = None):
         """
         根据训练阶段设置 requires_grad。
 
@@ -787,23 +787,23 @@ class MARCFusionNet(nn.Module):
         for p in self.parameters():
             p.requires_grad = True
 
-        if stage in {"pretrain", "pretrain_material", "material"}:
-            # 第一阶段不训练 MRF
-            for p in self.mrf.parameters():
+        if stage in {"pretrain", "pretrain_response", "response"}:
+            # 第一阶段不训练 MRC
+            for p in self.mrc.parameters():
                 p.requires_grad = False
 
         elif stage in {"fusion", "train_fusion"}:
             # 第二阶段默认全部训练
-            if freeze_material is None:
-                freeze_material = get_arg(self.args, "freeze_material_in_fusion", False)
+            if freeze_response is None:
+                freeze_response = get_arg(self.args, "freeze_response_in_fusion", False)
 
-            if freeze_material and self.material_extractor is not None:
-                for p in self.material_extractor.parameters():
+            if freeze_response and self.response_extractor is not None:
+                for p in self.response_extractor.parameters():
                     p.requires_grad = False
         else:
             raise ValueError(
                 f"Unsupported training stage: {stage}. "
-                f"Expected 'pretrain_material' or 'fusion'."
+                f"Expected 'pretrain_response' or 'fusion'."
             )
 
         return self
@@ -841,7 +841,7 @@ if __name__ == "__main__":
     # -----------------------------
     # 1. Load args
     # -----------------------------
-    json_path = "../params_marc/default/fusion_network.json"
+    json_path = "../params/default/fusion_network.json"
 
     if os.path.exists(json_path):
         args = GetArgs(json_path)
@@ -864,7 +864,7 @@ if __name__ == "__main__":
     # -----------------------------
     # 3. Build model
     # -----------------------------
-    model = MARCFusionNet(args=args).to(device)
+    model = SRCFusionNet(args=args).to(device)
 
     total_params, trainable_params = count_parameters(model)
     print(f"Total parameters    : {total_params:,}")
@@ -884,7 +884,7 @@ if __name__ == "__main__":
     print_cuda_memory("After model and input initialization", device)
 
     # -----------------------------
-    # 5. Stage 1: pretrain_material test
+    # 5. Stage 1: pretrain_response test
     # -----------------------------
     model.eval()
 
@@ -899,7 +899,7 @@ if __name__ == "__main__":
         out_pre = model(
             ir,
             vis,
-            stage="pretrain_material",
+            stage="pretrain_response",
             return_aux=False,
         )
 
@@ -908,10 +908,10 @@ if __name__ == "__main__":
 
         end_time = time.time()
 
-    print("\n========== Stage 1: pretrain_material ==========")
+    print("\n========== Stage 1: pretrain_response ==========")
     print("recon_ir :", tuple(out_pre["recon_ir"].shape))
     print("recon_vis:", tuple(out_pre["recon_vis"].shape))
-    print("z_m      :", None if out_pre["z_m"] is None else tuple(out_pre["z_m"].shape))
+    print("z_rt      :", None if out_pre["z_rt"] is None else tuple(out_pre["z_rt"].shape))
     print(f"Inference time: {(end_time - start_time) * 1000:.2f} ms")
 
     print_cuda_memory("Stage 1 inference memory usage", device)
@@ -948,7 +948,7 @@ if __name__ == "__main__":
     print("fused    :", tuple(out_fusion["fused"].shape))
     print("recon_ir :", tuple(out_fusion["recon_ir"].shape))
     print("recon_vis:", tuple(out_fusion["recon_vis"].shape))
-    print("z_m      :", None if out_fusion["z_m"] is None else tuple(out_fusion["z_m"].shape))
+    print("z_rt      :", None if out_fusion["z_rt"] is None else tuple(out_fusion["z_rt"].shape))
     print(f"Inference time: {(end_time - start_time) * 1000:.2f} ms")
 
     print_cuda_memory("Stage 2 inference memory usage", device)

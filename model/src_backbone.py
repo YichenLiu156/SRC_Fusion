@@ -289,32 +289,32 @@ class FDDecoder(nn.Module):
             assert low_feats_ir is not None and high_feats_ir is not None
             assert low_feats_vis is not None and high_feats_vis is not None
 
-            low_ir, high_ir = self.decode_single(low_feats_ir, high_feats_ir)
-            low_vis, high_vis = self.decode_single(low_feats_vis, high_feats_vis)
+            d_l_ir, d_h_ir = self.decode_single(low_feats_ir, high_feats_ir)
+            d_l_vis, d_h_vis = self.decode_single(low_feats_vis, high_feats_vis)
 
             return {
                 "ir": {
-                    "low": low_ir,
-                    "high": high_ir,
+                    "low": d_l_ir,
+                    "high": d_h_ir,
                 },
                 "vis": {
-                    "low": low_vis,
-                    "high": high_vis,
+                    "low": d_l_vis,
+                    "high": d_h_vis,
                 }
             }
 
         elif mode == "fusion":
             assert low_feats_fused is not None and high_feats_fused is not None
 
-            low_fused, high_fused = self.decode_single(
+            d_l_f, d_h_f = self.decode_single(
                 low_feats_fused,
                 high_feats_fused
             )
 
             return {
                 "fused": {
-                    "low": low_fused,
-                    "high": high_fused,
+                    "low": d_l_f,
+                    "high": d_h_f,
                 }
             }
 
@@ -329,7 +329,7 @@ class FDDecoder(nn.Module):
 class OutputResidualRefiner(nn.Module):
     """Lightweight three-band residual output reconstruction.
 
-    The module consumes only MARC-fused representations and the base IDWT
+    The module consumes only SRC-fused representations and the base IDWT
     logit. It never reads the original IR/VIS images, so it cannot introduce a
     second cross-modal decision path.
 
@@ -451,7 +451,7 @@ class OutputResidualRefiner(nn.Module):
         low_feature: torch.Tensor,
         high_feature: torch.Tensor,
     ):
-        # The residual predictor must not back-propagate through MARC features.
+        # The residual predictor must not back-propagate through SRC features.
         # The original base logit is nevertheless retained in refined_logit,
         # allowing the output low-frequency head to receive a controlled,
         # direct reconstruction gradient when it is explicitly unfrozen.

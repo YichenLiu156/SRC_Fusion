@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
-from model.marc_fusion_net import MARCFusionNet
+from model.src_fusion_net import SRCFusionNet
 from utils.get_args import GetArgs
 
 FEATURE_KEYS = ["zr", "ze", "c", "qir", "qvis"]
@@ -309,33 +309,33 @@ def build_blend_weight(
     return weight
 
 
-def split_z_m(z_m: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+def split_z_rt(z_rt: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    将 z_m 拆成 z_r 和 z_e。
+    将 z_rt 拆成 z_r 和 z_e。
 
-    z_m:
+    z_rt:
         [B, C, H, W]
 
     z_r:
-        前一半通道，反射偏向材质响应。
+        前一半通道，反射偏向响应。
 
     z_e:
-        后一半通道，热发射偏向材质响应。
+        后一半通道，热发射偏向响应。
     """
-    if z_m.dim() != 4:
-        raise ValueError(f"z_m should be [B, C, H, W], got {z_m.shape}")
+    if z_rt.dim() != 4:
+        raise ValueError(f"z_rt should be [B, C, H, W], got {z_rt.shape}")
 
-    c = z_m.shape[1]
+    c = z_rt.shape[1]
 
     if c < 2:
-        raise ValueError("z_m channel number must be at least 2.")
+        raise ValueError("z_rt channel number must be at least 2.")
 
     if c % 2 == 0:
-        z_r, z_e = torch.chunk(z_m, chunks=2, dim=1)
+        z_r, z_e = torch.chunk(z_rt, chunks=2, dim=1)
     else:
         c_half = c // 2
-        z_r = z_m[:, :c_half, :, :]
-        z_e = z_m[:, c_half:, :, :]
+        z_r = z_rt[:, :c_half, :, :]
+        z_e = z_rt[:, c_half:, :, :]
 
     return z_r, z_e
 
@@ -380,7 +380,7 @@ def extract_patch_feature_maps(
 ) -> Dict[str, torch.Tensor]:
     """
     从单个 patch 的模型输出中提取：
-        z_r, z_e, C, Qir, Qvis
+        z_r, z_e, C, Q_IR, Q_VIS
 
     返回：
         {
@@ -396,10 +396,10 @@ def extract_patch_feature_maps(
     # -----------------------------
     # z_r / z_e
     # -----------------------------
-    z_m = outputs.get("z_m", None)
+    z_rt = outputs.get("z_rt", None)
 
-    if z_m is not None:
-        z_r, z_e = split_z_m(z_m)
+    if z_rt is not None:
+        z_r, z_e = split_z_rt(z_rt)
 
         feature_maps["zr"] = feature_to_response_tensor(
             z_r,
@@ -412,16 +412,16 @@ def extract_patch_feature_maps(
         )
 
     # -----------------------------
-    # C / Qir / Qvis
+    # C / Q_IR / Q_VIS
     # -----------------------------
-    mrf_aux = outputs.get("mrf_aux", None)
+    mrc_aux = outputs.get("mrc_aux", None)
 
-    if mrf_aux is not None:
-        low_aux = mrf_aux.get("low", None)
-        high_aux = mrf_aux.get("high", None)
+    if mrc_aux is not None:
+        low_aux = mrc_aux.get("low", None)
+        high_aux = mrc_aux.get("high", None)
 
         if low_aux is not None:
-            c_map = low_aux.get("low_consistency", None)
+            c_map = low_aux.get("low_contrast", None)
 
             if c_map is not None:
                 feature_maps["c"] = feature_to_response_tensor(
@@ -460,7 +460,7 @@ def tiled_fusion_inference(
     device: torch.device = torch.device("cuda"),
     return_feature_maps: bool = False,
     tile_border: int = 32,
-    material_intervention: str = "none",
+    response_intervention: str = "none",
 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
     """
     滑窗裁剪推理并拼接。
@@ -555,46 +555,46 @@ def tiled_fusion_inference(
                 stage="fusion",
                 return_aux=return_feature_maps,
                 return_reconstruction=False,
-                material_intervention=material_intervention,
+                response_intervention=response_intervention,
             )
 
             # 统计值
-            # from MARCFusion.utils.mrf_raw_stats import (
-            #     compute_raw_mrf_stats,
-            #     print_mrf_stats,
-            #     save_mrf_stats_csv,
+            # from SRCFusion.utils.mrc_raw_stats import (
+            #     compute_raw_mrc_stats,
+            #     print_mrc_stats,
+            #     save_mrc_stats_csv,
             # )
-            # from MARCFusion.utils.low_mrf_bias_stats import (
-            #     compute_low_mrf_branch_bias_stats,
-            #     print_low_mrf_branch_bias_stats,
-            #     save_low_mrf_branch_bias_csv,
+            # from SRCFusion.utils.low_mrc_bias_stats import (
+            #     compute_low_mrc_branch_bias_stats,
+            #     print_low_mrc_branch_bias_stats,
+            #     save_low_mrc_branch_bias_csv,
             # )
-            # rows = compute_raw_mrf_stats(
+            # rows = compute_raw_mrc_stats(
             #     outputs=outputs,
             #     ir=ir,
             #     vis=vis,
             #     sample_name="test_sample_001",
             # )
             #
-            # print_mrf_stats(rows)
+            # print_mrc_stats(rows)
             #
-            # save_mrf_stats_csv(
+            # save_mrc_stats_csv(
             #     rows,
-            #     "./mrf_raw_stats_test_sample_001.csv",
+            #     "./mrc_raw_stats_test_sample_001.csv",
             # )
 
-            # rows = compute_low_mrf_branch_bias_stats(
+            # rows = compute_low_mrc_branch_bias_stats(
             #     outputs=outputs,
             #     ir=ir,
             #     vis=vis,
             #     sample_name="test_sample_001",
             # )
             #
-            # print_low_mrf_branch_bias_stats(rows)
+            # print_low_mrc_branch_bias_stats(rows)
             #
-            # save_low_mrf_branch_bias_csv(
+            # save_low_mrc_branch_bias_csv(
             #     rows,
-            #     "./low_mrf_branch_bias_test_sample_001.csv",
+            #     "./low_mrc_branch_bias_test_sample_001.csv",
             # )
 
             fused_patch = outputs["fused"]
@@ -776,7 +776,7 @@ def inspect_fused_saturation(name: str, fused: torch.Tensor):
 
 def inspect_feature_map_stats(name: str, feature_map: torch.Tensor):
     """
-    检查 C / Qir / Qvis / zr / ze 的真实数值分布。
+    检查 C / Q_IR / Q_VIS / zr / ze 的真实数值分布。
 
     feature_map:
         [1, 1, H, W]
@@ -898,7 +898,7 @@ def test_fusion_stage(args):
     # -----------------------------
     # 2. Model
     # -----------------------------
-    model = MARCFusionNet(args=args).to(device)
+    model = SRCFusionNet(args=args).to(device)
 
     fusion_weight_path = get_arg(args, "fusion_weight_path", "")
 
@@ -915,7 +915,7 @@ def test_fusion_stage(args):
     if hasattr(model, "set_train_stage"):
         model.set_train_stage(
             stage="fusion",
-            freeze_material=False,
+            freeze_response=False,
         )
 
     model.eval()
@@ -927,7 +927,7 @@ def test_fusion_stage(args):
     stride = get_arg(args, "test_stride", patch_size // 2)
     use_hanning = get_arg(args, "test_use_hanning", True)
 
-    material_intervention = get_arg(args, "test_material_intervention", "none")
+    response_intervention = get_arg(args, "test_response_intervention", "none")
 
     fused_save_dir = get_arg(args, "test_fused_save_dir", "./test_results/fused")
     visual_save_dir = get_arg(args, "test_visual_save_dir", "./test_results/visual")
@@ -969,14 +969,14 @@ def test_fusion_stage(args):
     print(f"Print fused stats  : {print_fused_stats}")
     print(f"Print feature stats: {print_feature_stats}")
     print(f"Print stat samples : {max_print_samples}")
-    print(f"Material intervention: {material_intervention}")
+    print(f"Response intervention: {response_intervention}")
 
     if save_feature_maps:
         print(f"Save z_r         : {zr_save_dir}")
         print(f"Save z_e         : {ze_save_dir}")
         print(f"Save C           : {c_save_dir}")
-        print(f"Save Qir         : {qir_save_dir}")
-        print(f"Save Qvis        : {qvis_save_dir}")
+        print(f"Save Q_IR         : {qir_save_dir}")
+        print(f"Save Q_VIS        : {qvis_save_dir}")
         print(f"Save npy         : {save_feature_npy_flag}")
 
     # -----------------------------
@@ -999,7 +999,7 @@ def test_fusion_stage(args):
             device=device,
             return_feature_maps=save_feature_maps,
             tile_border=tile_border,
-            material_intervention=material_intervention,
+            response_intervention=response_intervention,
         )
 
         # -----------------------------
@@ -1014,10 +1014,10 @@ def test_fusion_stage(args):
                     inspect_feature_map_stats(f"{name} - C", feature_maps["c"])
 
                 if "qir" in feature_maps:
-                    inspect_feature_map_stats(f"{name} - Qir", feature_maps["qir"])
+                    inspect_feature_map_stats(f"{name} - Q_IR", feature_maps["qir"])
 
                 if "qvis" in feature_maps:
-                    inspect_feature_map_stats(f"{name} - Qvis", feature_maps["qvis"])
+                    inspect_feature_map_stats(f"{name} - Q_VIS", feature_maps["qvis"])
 
                 if "zr" in feature_maps:
                     inspect_feature_map_stats(f"{name} - z_r", feature_maps["zr"])
@@ -1055,7 +1055,7 @@ def test_fusion_stage(args):
 
 
 if __name__ == "__main__":
-    # json_path = "../params_marc/wo_mrf_h_fusion_test.json"
+    # json_path = "../params/wo_mrc_h_fusion_test.json"
     json_path = "../params/default/fusion_test.json"
     args = GetArgs(json_path)
 

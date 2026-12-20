@@ -84,7 +84,7 @@ def plot_loss_curves(history: List[Dict[str, float]], save_path: str):
     loss_total = [item["loss_total"] for item in history]
     loss_recon = [item["loss_recon"] for item in history]
     loss_grad = [item["loss_grad"] for item in history]
-    loss_material = [item["loss_material"] for item in history]
+    loss_consistency = [item["loss_consistency"] for item in history]
     loss_decorr = [item["loss_zr_ze_decorr"] for item in history]
 
     plt.figure(figsize=(10, 6))
@@ -92,12 +92,12 @@ def plot_loss_curves(history: List[Dict[str, float]], save_path: str):
     plt.plot(epochs, loss_total, marker="o", label="total")
     plt.plot(epochs, loss_recon, marker="o", label="recon")
     plt.plot(epochs, loss_grad, marker="o", label="grad")
-    plt.plot(epochs, loss_material, marker="o", label="material")
+    plt.plot(epochs, loss_consistency, marker="o", label="CON")
     plt.plot(epochs, loss_decorr, marker="o", label="decorr")
 
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
-    plt.title("Material Stage Loss Curves")
+    plt.title("Response Stage Loss Curves")
     plt.grid(True, linestyle="--", alpha=0.4)
     plt.legend()
     plt.tight_layout()

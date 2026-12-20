@@ -11,8 +11,8 @@ class GetArgs:
     """
     支持主配置文件 + 网络配置文件合并。
 
-    例如 material_train.json 中包含：
-        "network_config_path": "../params_marc/default/fusion_network.json"
+    例如 train_response.json 中包含：
+        "network_config_path": "../params/default/fusion_network.json"
 
     最终 args 会同时拥有：
         训练参数 + 网络结构参数
